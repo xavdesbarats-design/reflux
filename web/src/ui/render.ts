@@ -1,20 +1,20 @@
 import { Game, Unit } from '../engine/game.js';
 import { Hex, hexToPixel } from '../engine/hex.js';
 import { MAX_HP, Terrain, UNITS, UnitKind } from '../engine/rules.js';
+import { image } from './assets.js';
+import { GROUT, drawTerrain, roundedHex, tileArt, variantOf } from './tiles.js';
 
 /**
- * Rendu canvas, style encrage : trait noir épais, papier clair, aplats codés
- * (bleu pour l'eau, une couleur par camp). L'unité de longueur du monde est
- * le rayon d'un hexagone ; la caméra la convertit en pixels.
+ * Rendu canvas, style anime : tuiles aux couleurs vives et coins arrondis,
+ * unités cernées d'un trait sombre, une couleur par camp. Les images générées
+ * (voir `assets.ts`) remplacent les versions dessinées dès qu'elles sont chargées.
+ * L'unité de longueur du monde est le rayon d'un hexagone.
  */
 
 export const PLAYER_COLOR = ['#d8432a', '#e3a21a'];
 export const PLAYER_NAME = ['Vermillon', 'Ocre'];
 
-const PAPER = '#f3eee2';
-const INK = '#111';
-const SEA = '#1f56b5';
-const FLOOD = '#5d93e2';
+const INK = '#1d1f2b';
 
 export interface Camera {
   /** Centre de la vue, en unités monde. */
@@ -54,7 +54,7 @@ export class Renderer {
     const ctx = this.ctx;
     const c = ctx.canvas;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = '#0d0d0d';
+    ctx.fillStyle = '#121822';
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.setTransform(cam.scale, 0, 0, cam.scale, c.width / 2 - cam.x * cam.scale, c.height / 2 - cam.y * cam.scale);
     ctx.lineJoin = 'round';
@@ -62,43 +62,36 @@ export class Renderer {
 
     const s = game.state;
     const next = s.round + 1;
-    // 1. Cases
-    for (const cell of s.cells) {
-      const p = hexToPixel(cell.q, cell.r);
-      const water = game.waterAt(cell.q, cell.r);
-      hexPath(ctx, p.x, p.y, 1);
-      if (water) {
-        ctx.fillStyle = cell.t === 'mer' ? SEA : FLOOD;
-        ctx.fill();
-        waves(ctx, p.x, p.y, cell.q * 7 + cell.r * 13, cell.t === 'mer' ? 'rgba(255,255,255,.35)' : 'rgba(255,255,255,.6)');
-      } else {
-        ctx.fillStyle = PAPER;
-        ctx.fill();
-        texture(ctx, cell.t, p.x, p.y, cell.q * 31 + cell.r * 17);
-      }
-    }
-    // 2. Contours encrés (un seul tracé pour toutes les cases)
+    // 1. Joints : un fond sombre sous toute la carte
     ctx.beginPath();
     for (const cell of s.cells) {
       const p = hexToPixel(cell.q, cell.r);
-      hexSubPath(ctx, p.x, p.y, 1);
+      hexSubPath(ctx, p.x, p.y, 1.02);
     }
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 0.07;
+    ctx.fillStyle = GROUT;
+    ctx.fill();
+    ctx.lineWidth = 0.08;
+    ctx.strokeStyle = GROUT;
     ctx.stroke();
+
+    // 2. Tuiles arrondies, 3 variantes par terrain
+    for (const cell of s.cells) {
+      const p = hexToPixel(cell.q, cell.r);
+      drawTerrain(ctx, tileArt(cell.t, game.waterAt(cell.q, cell.r)), variantOf(cell.q, cell.r), p.x, p.y);
+    }
 
     // 3. Annonce de la marée : cases qui changent au prochain tour
     if (next <= 20) {
       ctx.save();
-      ctx.setLineDash([0.18, 0.14]);
-      ctx.lineWidth = 0.09;
+      ctx.setLineDash([0.16, 0.14]);
+      ctx.lineWidth = 0.06;
       for (const cell of s.cells) {
         const now = game.waterAt(cell.q, cell.r);
         const later = game.waterAt(cell.q, cell.r, next);
         if (now === later) continue;
         const p = hexToPixel(cell.q, cell.r);
-        hexPath(ctx, p.x, p.y, 0.8);
-        ctx.strokeStyle = later ? SEA : INK;
+        roundedHex(ctx, p.x, p.y, 0.78, 0.14);
+        ctx.strokeStyle = later ? '#0b4f9c' : '#fff';
         ctx.stroke();
       }
       ctx.restore();
@@ -116,18 +109,18 @@ export class Renderer {
     for (const k of ov.reachable.keys()) {
       const [q, r] = k.split(',').map(Number);
       const p = hexToPixel(q, r);
-      hexPath(ctx, p.x, p.y, 0.86);
-      ctx.fillStyle = 'rgba(255,255,255,.45)';
+      roundedHex(ctx, p.x, p.y, 0.86, 0.15);
+      ctx.fillStyle = 'rgba(255,255,255,.42)';
       ctx.fill();
-      ctx.lineWidth = 0.08;
-      ctx.strokeStyle = INK;
+      ctx.lineWidth = 0.07;
+      ctx.strokeStyle = '#fff';
       ctx.stroke();
     }
 
     // 5 bis. Cases de débarquement
     for (const h of ov.unload) {
       const p = hexToPixel(h.q, h.r);
-      hexPath(ctx, p.x, p.y, 0.86);
+      roundedHex(ctx, p.x, p.y, 0.86, 0.15);
       ctx.fillStyle = 'rgba(255,255,255,.55)';
       ctx.fill();
       ctx.lineWidth = 0.1;
@@ -155,7 +148,7 @@ export class Renderer {
     // 8. Repères du tutoriel : double anneau et flèche
     for (const h of ov.marks) {
       const p = hexToPixel(h.q, h.r);
-      hexPath(ctx, p.x, p.y, 1.04);
+      roundedHex(ctx, p.x, p.y, 1.0, 0.18);
       ctx.lineWidth = 0.22;
       ctx.strokeStyle = '#fff';
       ctx.stroke();
@@ -177,11 +170,11 @@ export class Renderer {
     }
     if (ov.selected) {
       const p = hexToPixel(ov.selected.q, ov.selected.r);
-      hexPath(ctx, p.x, p.y, 0.95);
+      roundedHex(ctx, p.x, p.y, 0.93, 0.16);
       ctx.lineWidth = 0.16;
       ctx.strokeStyle = '#fff';
       ctx.stroke();
-      hexPath(ctx, p.x, p.y, 0.95);
+      roundedHex(ctx, p.x, p.y, 0.93, 0.16);
       ctx.lineWidth = 0.07;
       ctx.strokeStyle = INK;
       ctx.stroke();
@@ -207,88 +200,13 @@ function hexPath(ctx: CanvasRenderingContext2D, x: number, y: number, R: number)
   hexSubPath(ctx, x, y, R);
 }
 
-/** Petit pseudo-aléatoire stable par case, pour varier les textures. */
-function hash(n: number, i: number): number {
-  const v = Math.sin(n * 12.9898 + i * 78.233) * 43758.5453;
-  return v - Math.floor(v);
-}
-
-function waves(ctx: CanvasRenderingContext2D, x: number, y: number, seed: number, color: string): void {
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 0.05;
-  for (let i = 0; i < 2; i++) {
-    const cx = x + (hash(seed, i) - 0.5) * 0.9;
-    const cy = y + (i - 0.5) * 0.6;
-    ctx.beginPath();
-    ctx.moveTo(cx - 0.3, cy);
-    ctx.quadraticCurveTo(cx - 0.15, cy - 0.12, cx, cy);
-    ctx.quadraticCurveTo(cx + 0.15, cy + 0.12, cx + 0.3, cy);
-    ctx.stroke();
-  }
-}
-
-function texture(ctx: CanvasRenderingContext2D, t: string, x: number, y: number, seed: number): void {
-  ctx.strokeStyle = INK;
-  ctx.fillStyle = INK;
-  if (t === 'plaine') {
-    ctx.lineWidth = 0.035;
-    for (let i = 0; i < 3; i++) {
-      const cx = x + (hash(seed, i) - 0.5) * 1.1;
-      const cy = y + (hash(seed, i + 9) - 0.5) * 1.0;
-      ctx.beginPath();
-      ctx.moveTo(cx - 0.06, cy);
-      ctx.lineTo(cx - 0.1, cy - 0.12);
-      ctx.moveTo(cx + 0.04, cy);
-      ctx.lineTo(cx + 0.08, cy - 0.12);
-      ctx.stroke();
-    }
-  } else if (t === 'marais') {
-    // Roseaux : traits horizontaux et tiges
-    ctx.lineWidth = 0.045;
-    for (let i = 0; i < 4; i++) {
-      const cx = x + (hash(seed, i) - 0.5) * 1.0;
-      const cy = y + (i - 1.5) * 0.32;
-      ctx.beginPath();
-      ctx.moveTo(cx - 0.22, cy);
-      ctx.lineTo(cx + 0.22, cy);
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + 0.03, cy - 0.18);
-      ctx.stroke();
-    }
-  } else if (t === 'recif') {
-    // Récif découvert : pointillé de rochers
-    for (let i = 0; i < 14; i++) {
-      const cx = x + (hash(seed, i) - 0.5) * 1.3;
-      const cy = y + (hash(seed, i + 20) - 0.5) * 1.2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 0.035 + hash(seed, i + 40) * 0.05, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else if (t === 'crete') {
-    // Crête : chevrons hachurés
-    ctx.lineWidth = 0.06;
-    for (const [dx, dy, s] of [[-0.3, 0.2, 0.42], [0.28, 0.12, 0.5], [0, -0.3, 0.38]]) {
-      const cx = x + dx;
-      const cy = y + dy;
-      ctx.beginPath();
-      ctx.moveTo(cx - s, cy + s * 0.5);
-      ctx.lineTo(cx, cy - s * 0.6);
-      ctx.lineTo(cx + s, cy + s * 0.5);
-      ctx.stroke();
-      ctx.lineWidth = 0.03;
-      for (let k = 1; k < 4; k++) {
-        const f = k / 4;
-        ctx.beginPath();
-        ctx.moveTo(cx + s * f, cy - s * 0.6 + s * 1.1 * f);
-        ctx.lineTo(cx + s * f - 0.08, cy + s * 0.5);
-        ctx.stroke();
-      }
-      ctx.lineWidth = 0.06;
-    }
-  }
-}
 
 function drawBase(ctx: CanvasRenderingContext2D, p: { x: number; y: number }, color: string): void {
+  const img = image(`base_${PLAYER_COLOR.indexOf(color)}.png`);
+  if (img) {
+    ctx.drawImage(img, p.x - 0.95, p.y - 0.95, 1.9, 1.9);
+    return;
+  }
   hexPath(ctx, p.x, p.y, 0.9);
   ctx.fillStyle = INK;
   ctx.fill();
@@ -317,26 +235,9 @@ function drawBase(ctx: CanvasRenderingContext2D, p: { x: number; y: number }, co
 function drawDeposit(ctx: CanvasRenderingContext2D, x: number, y: number, amount: number, submerged: boolean): void {
   ctx.save();
   if (submerged) ctx.globalAlpha = 0.5;
-  // Cristaux facettés
-  const crystals: [number, number, number][] = [[-0.22, 0.05, 0.32], [0.05, -0.08, 0.42], [0.28, 0.1, 0.28]];
-  for (const [dx, dy, h] of crystals) {
-    const cx = x + dx;
-    const cy = y + dy;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - h);
-    ctx.lineTo(cx + h * 0.4, cy);
-    ctx.lineTo(cx, cy + h * 0.45);
-    ctx.lineTo(cx - h * 0.4, cy);
-    ctx.closePath();
-    ctx.fillStyle = INK;
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - h);
-    ctx.lineTo(cx, cy + h * 0.45);
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 0.025;
-    ctx.stroke();
-  }
+  const img = image('gisement.png');
+  if (img) ctx.drawImage(img, x - 0.62, y - 0.62, 1.24, 1.24);
+  else drawCrystals(ctx, x, y);
   ctx.restore();
   // Quantité restante
   ctx.beginPath();
@@ -353,12 +254,47 @@ function drawDeposit(ctx: CanvasRenderingContext2D, x: number, y: number, amount
   ctx.fillText(String(amount), x + 0.42, y + 0.44);
 }
 
+function drawCrystals(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  // Cristaux facettés
+  const crystals: [number, number, number][] = [[-0.22, 0.05, 0.32], [0.05, -0.08, 0.42], [0.28, 0.1, 0.28]];
+  for (const [dx, dy, h] of crystals) {
+    const cx = x + dx;
+    const cy = y + dy;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - h);
+    ctx.lineTo(cx + h * 0.4, cy);
+    ctx.lineTo(cx, cy + h * 0.45);
+    ctx.lineTo(cx - h * 0.4, cy);
+    ctx.closePath();
+    ctx.fillStyle = '#8b5cf6';
+    ctx.fill();
+    ctx.lineWidth = 0.04;
+    ctx.strokeStyle = INK;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - h);
+    ctx.lineTo(cx, cy + h * 0.45);
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 0.025;
+    ctx.stroke();
+  }
+}
+
 /** Silhouettes vues de dessus, couleur du camp, contour encré. */
 function drawUnit(ctx: CanvasRenderingContext2D, u: Unit, x: number, y: number, tired: boolean, stranded: boolean, passengers = 0): void {
   ctx.save();
   ctx.translate(x, y);
-  if (u.owner === 1) ctx.rotate(Math.PI);
   if (tired) ctx.globalAlpha = 0.45;
+  const sprite = image(`units/${u.kind}_${u.owner}.png`);
+  if (sprite) {
+    // Les images regardent vers la droite ; l'ocre regarde vers la gauche.
+    if (u.owner === 1) ctx.scale(-1, 1);
+    ctx.drawImage(sprite, -0.72, -0.72, 1.44, 1.44);
+    ctx.restore();
+    drawUnitBadges(ctx, u, x, y, stranded, passengers);
+    return;
+  }
+  if (u.owner === 1) ctx.rotate(Math.PI);
   ctx.fillStyle = PLAYER_COLOR[u.owner];
   ctx.strokeStyle = INK;
   ctx.lineWidth = 0.07;
@@ -450,7 +386,10 @@ function drawUnit(ctx: CanvasRenderingContext2D, u: Unit, x: number, y: number, 
     ctx.stroke();
   }
   ctx.restore();
+  drawUnitBadges(ctx, u, x, y, stranded, passengers);
+}
 
+function drawUnitBadges(ctx: CanvasRenderingContext2D, u: Unit, x: number, y: number, stranded: boolean, passengers: number): void {
   // Chargement de minerai : petits losanges
   const cap = UNITS[u.kind].cargo;
   for (let i = 0; i < cap; i++) {
@@ -529,20 +468,10 @@ function reticle(ctx: CanvasRenderingContext2D, x: number, y: number, strong: bo
 
 /** Dessine une case isolée, éventuellement sous l'eau, centrée en (x, y) unités. */
 export function drawTile(ctx: CanvasRenderingContext2D, t: Terrain, water: boolean, x: number, y: number, seed = 1): void {
-  hexPath(ctx, x, y, 1);
-  if (water) {
-    ctx.fillStyle = t === 'mer' ? SEA : FLOOD;
-    ctx.fill();
-    waves(ctx, x, y, seed, t === 'mer' ? 'rgba(255,255,255,.35)' : 'rgba(255,255,255,.6)');
-  } else {
-    ctx.fillStyle = PAPER;
-    ctx.fill();
-    texture(ctx, t, x, y, seed);
-  }
-  hexPath(ctx, x, y, 1);
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 0.07;
-  ctx.stroke();
+  hexPath(ctx, x, y, 1.02);
+  ctx.fillStyle = GROUT;
+  ctx.fill();
+  drawTerrain(ctx, tileArt(t, water), seed % 3, x, y);
 }
 
 export function drawUnitIcon(ctx: CanvasRenderingContext2D, kind: UnitKind, owner: 0 | 1, x: number, y: number): void {

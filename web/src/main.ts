@@ -1,35 +1,40 @@
+import { aiTurn } from './engine/ai.js';
 import { Action, Game, GameState, Unit } from './engine/game.js';
 import { Hex, hexToPixel, key, pixelToHex } from './engine/hex.js';
 import { MAX_HP, TERRAIN_LABEL, TIDE_PHASE_LABEL, UNITS, UnitKind } from './engine/rules.js';
 import { seedFromString } from './engine/rng.js';
+import { onAssetLoaded } from './ui/assets.js';
 import { showIntro } from './ui/intro.js';
 import { Camera, PLAYER_COLOR, PLAYER_NAME, Renderer } from './ui/render.js';
 import { OUTRO, STEPS } from './ui/tutorial.js';
 import { tutorialScenario } from './world/tutorial.js';
 
 /**
- * Reflux — interface : menu, partie à deux sur le même appareil, tutoriel guidé.
+ * Reflux — interface : menu, partie contre l'IA, partie à deux sur le même appareil, tutoriel guidé.
  * Ce module gère la sauvegarde, la caméra, les entrées (doigt et souris) et les panneaux.
  */
 
-const SAVE_KEY = 'reflux.partie.v1';
+/** Une sauvegarde par mode : partie à deux, partie contre l'IA. */
+const SAVE_KEYS = { versus: 'reflux.partie.v1', solo: 'reflux.solo.v1' };
 const INTRO_KEY = 'reflux.intro.vue';
 const params = new URLSearchParams(location.search);
 const forcedSeed = params.get('seed');
 
 // ---------------------------------------------------------------- Partie et sauvegarde
 
-type Mode = 'versus' | 'tutorial';
+type Mode = 'versus' | 'solo' | 'tutorial';
+/** Modes de partie complète (sauvegardés). */
+type Match = 'versus' | 'solo';
 let mode: Mode = 'versus';
 
 function newGame(): Game {
   return Game.create(seedFromString(forcedSeed ?? String(Date.now())));
 }
 
-function savedGame(): Game | null {
+function savedGame(m: Match): Game | null {
   if (forcedSeed) return null;
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
+    const raw = localStorage.getItem(SAVE_KEYS[m]);
     if (raw) return new Game(JSON.parse(raw) as GameState);
   } catch {
     /* sauvegarde illisible */
@@ -37,12 +42,12 @@ function savedGame(): Game | null {
   return null;
 }
 
-let game = savedGame() ?? newGame();
+let game = newGame();
 
 function persist(): void {
-  if (forcedSeed || mode !== 'versus') return;
+  if (forcedSeed || mode === 'tutorial') return;
   try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(game.state));
+    localStorage.setItem(SAVE_KEYS[mode], JSON.stringify(game.state));
   } catch {
     /* pas de stockage disponible */
   }
@@ -192,7 +197,7 @@ function renderGuide(): void {
   g.hidden = false;
   const s = STEPS[step];
   if (!s) {
-    g.innerHTML = `<p>${OUTRO}</p><div class="row"><button class="inv" data-g="menu">Retour au menu</button><button data-g="versus">Lancer une partie à deux</button></div>`;
+    g.innerHTML = `<p>${OUTRO}</p><div class="row"><button class="inv" data-g="menu">Retour au menu</button><button data-g="solo">Affronter l’IA</button></div>`;
     return;
   }
   g.innerHTML =
@@ -206,7 +211,7 @@ $('guide').addEventListener('click', (e) => {
   const k = (e.target as HTMLElement).dataset?.g;
   if (k === 'continue' && permit({ t: 'continue' })) progress({ t: 'continue' });
   else if (k === 'quit' || k === 'menu') showMenu();
-  else if (k === 'versus') startVersus(true);
+  else if (k === 'solo') startMatch('solo', true);
 });
 
 // ---------------------------------------------------------------- Sélection et modes
@@ -235,12 +240,16 @@ function reachable(): Map<string, number> {
   return selected && ui.k === 'idle' && !moveOrigin ? game.reachable(selected) : new Map();
 }
 
+/** Vrai pendant que l'IA joue : les gestes du joueur sont ignorés. */
+let aiPlaying = false;
+const humanTurn = () => !(mode === 'solo' && game.state.current === 1);
+
 function onTap(sx: number, sy: number): void {
-  if (game.state.over) return;
+  if (game.state.over || aiPlaying || !humanTurn()) return;
   const w = renderer.screenToWorld(cam, sx * dpr, sy * dpr);
   const h = pixelToHex(w.x, w.y);
   if (!game.terrainAt(h.q, h.r)) {
-    if (mode === 'versus') select(null);
+    if (mode !== 'tutorial') select(null);
     return;
   }
   const u = game.unitAt(h.q, h.r);
@@ -260,7 +269,7 @@ function onTap(sx: number, sy: number): void {
       persist();
       select(null);
       progress({ t: 'unload', to: h });
-    } else if (mode === 'versus') {
+    } else if (mode !== 'tutorial') {
       ui = { k: 'idle' };
       refresh();
     }
@@ -345,7 +354,7 @@ function refresh(): void {
       return `<span class="tide l${game.level(r)}${i === 0 ? ' now' : ''}" title="Tour ${r}">${TIDE_PHASE_LABEL[game.phase(r)]}</span>`;
     })
     .join('');
-  ($('end') as HTMLButtonElement).disabled = mode === 'tutorial' && !permit({ t: 'endTurn' });
+  ($('end') as HTMLButtonElement).disabled = (mode === 'tutorial' && !permit({ t: 'endTurn' })) || aiPlaying || !humanTurn();
   renderCard();
   requestDraw();
 }
@@ -387,9 +396,9 @@ function renderCard(): void {
   if (ui.k === 'aim') {
     const target = ui.target;
     if (permit({ t: 'attack', id: u.id, target: target.id })) add('Confirmer l’attaque', () => doAttack(u, target), true);
-    if (mode === 'versus') add('Annuler', () => { ui = { k: 'idle' }; refresh(); });
+    if (mode !== 'tutorial') add('Annuler', () => { ui = { k: 'idle' }; refresh(); });
   } else if (ui.k === 'attack' || ui.k === 'unload') {
-    if (mode === 'versus') add('Annuler', () => { ui = { k: 'idle' }; refresh(); });
+    if (mode !== 'tutorial') add('Annuler', () => { ui = { k: 'idle' }; refresh(); });
   } else {
     for (const a of game.actions(u)) {
       if (!permit({ t: 'action', id: u.id, action: a })) continue;
@@ -405,7 +414,7 @@ function renderCard(): void {
         add('Attaquer', () => { ui = { k: 'attack' }; progress({ t: 'action', id: u.id, action: a }); refresh(); }, true);
       } else add(ACTION_LABEL[a], () => doAction(u, a), true);
     }
-    if (mode === 'versus') {
+    if (mode !== 'tutorial') {
       if (moveOrigin && !u.acted) {
         add('Terminer', () => { finishUnit(); select(null); });
         add('Annuler', () => { game.undoMove(u, moveOrigin!); moveOrigin = null; persist(); refresh(); });
@@ -477,7 +486,7 @@ function doAttack(u: Unit, target: Unit): void {
 }
 
 function endTurn(): void {
-  if (!permit({ t: 'endTurn' })) return;
+  if (!permit({ t: 'endTurn' }) || aiPlaying || !humanTurn() || game.state.over) return;
   finishUnit();
   select(null);
   game.endTurn();
@@ -492,7 +501,46 @@ function endTurn(): void {
       renderGuide();
     }
   } else if (game.state.over) showEnd();
+  else if (mode === 'solo') runAi();
   else showHandover();
+}
+
+/** Tour de l'IA, ordre par ordre, avec une pause pour qu'on suive ses mouvements. */
+function runAi(): void {
+  if (mode !== 'solo' || game.state.current !== 1 || game.state.over) return;
+  aiPlaying = true;
+  toast('L’IA ocre joue…');
+  refresh();
+  const it = aiTurn(game);
+  const played = game;
+  const tick = () => {
+    if (game !== played || mode !== 'solo') {
+      aiPlaying = false;
+      return;
+    }
+    const r = it.next();
+    requestDraw();
+    if (!r.done) {
+      setTimeout(tick, 380);
+      return;
+    }
+    game.endTurn();
+    aiPlaying = false;
+    persist();
+    refresh();
+    if (game.state.over) showEnd();
+    else toast(`À toi · tour ${game.state.round}/${game.state.lastRound} · marée ${TIDE_PHASE_LABEL[game.phase()].toLowerCase()}`);
+  };
+  setTimeout(tick, 450);
+}
+
+let toastTimer = 0;
+function toast(text: string): void {
+  const t = $('toast');
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => (t.hidden = true), 2600);
 }
 
 // ---------------------------------------------------------------- Voile, fin de partie, menu
@@ -509,7 +557,8 @@ function showEnd(): void {
   const why = s.endReason === 'capture'
     ? `La base ${PLAYER_NAME[w === 0 ? 1 : 0]} est prise.`
     : `Les bases décollent. Score : ${PLAYER_NAME[0]} ${game.score(0)} · ${PLAYER_NAME[1]} ${game.score(1)} (minerai en stock + unités rentrées).`;
-  veil(w === null ? 'Égalité' : `Victoire ${PLAYER_NAME[w]}`, w === null ? '#fff' : PLAYER_COLOR[w], why, 'Menu');
+  const title = w === null ? 'Égalité' : mode === 'solo' ? (w === 0 ? 'Victoire !' : 'Défaite') : `Victoire ${PLAYER_NAME[w]}`;
+  veil(title, w === null ? '#fff' : PLAYER_COLOR[w], why, 'Menu');
 }
 
 let veilAction: () => void = () => {};
@@ -523,16 +572,19 @@ function veil(title: string, color: string, text: string, btn: string, action: (
 }
 $('veil-btn').addEventListener('click', () => {
   $('veil').hidden = true;
-  if (game.state.over && mode === 'versus') showMenu();
+  if (game.state.over && mode !== 'tutorial') showMenu();
   else veilAction();
 });
 
 function showMenu(): void {
-  const saved = savedGame();
+  const solo = savedGame('solo');
+  const duo = savedGame('versus');
   const m = $('menu');
   m.innerHTML =
     '<div class="panel menu"><h1 class="logo">REFLUX</h1><p class="sub">Stratégie au rythme des marées</p>' +
-    (saved && !saved.state.over ? `<button class="inv" data-m="resume">Reprendre la partie <small>(tour ${saved.state.round})</small></button>` : '') +
+    (solo && !solo.state.over ? `<button class="inv" data-m="resume-solo">Reprendre contre l’IA <small>(tour ${solo.state.round})</small></button>` : '') +
+    (duo && !duo.state.over ? `<button class="inv" data-m="resume">Reprendre à deux <small>(tour ${duo.state.round})</small></button>` : '') +
+    '<button data-m="solo">Nouvelle partie contre l’IA</button>' +
     '<button data-m="versus">Nouvelle partie à deux</button>' +
     '<button data-m="tuto">Tutoriel guidé</button>' +
     '<button data-m="rules">Règles du jeu</button></div>';
@@ -544,15 +596,18 @@ $('menu').addEventListener('click', (e) => {
   const k = (e.target as HTMLElement).closest('button')?.dataset.m;
   if (!k) return;
   $('menu').hidden = true;
-  if (k === 'resume') startVersus(false);
-  else if (k === 'versus') startVersus(true);
+  if (k === 'resume') startMatch('versus', false);
+  else if (k === 'versus') startMatch('versus', true);
+  else if (k === 'resume-solo') startMatch('solo', false);
+  else if (k === 'solo') startMatch('solo', true);
   else if (k === 'tuto') startTutorial();
   else if (k === 'rules') showIntro($('intro'), (practice) => (practice ? startTutorial() : showMenu()));
 });
 
-function startVersus(fresh: boolean): void {
-  mode = 'versus';
-  game = (!fresh && savedGame()) || newGame();
+function startMatch(m: Match, fresh: boolean): void {
+  mode = m;
+  game = (!fresh && savedGame(m)) || newGame();
+  aiPlaying = false;
   persist();
   $('menu').hidden = true;
   select(null);
@@ -560,7 +615,9 @@ function startVersus(fresh: boolean): void {
   fitView();
   refresh();
   if (game.state.over) showEnd();
-  else showHandover();
+  else if (m === 'versus') showHandover();
+  else if (game.state.current === 1) runAi();
+  else toast(`Tu joues vermillon · tour ${game.state.round}/${game.state.lastRound}`);
 }
 
 function startTutorial(): void {
@@ -671,7 +728,7 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') $('veil-btn').click();
     return;
   }
-  if (e.key === 'Escape' && mode === 'versus') {
+  if (e.key === 'Escape' && mode !== 'tutorial') {
     finishUnit();
     select(null);
   } else if (e.key === 'Enter') endTurn();
@@ -694,6 +751,8 @@ function requestDraw(): void {
 
 // ---------------------------------------------------------------- Lancement
 
+onAssetLoaded(requestDraw);
+
 /** Aide aux tests automatisés : position à l'écran (pixels CSS) du centre d'une case. */
 (window as unknown as { refluxScreenOf: (q: number, r: number) => { x: number; y: number } }).refluxScreenOf = (q, r) => {
   const p = hexToPixel(q, r);
@@ -709,7 +768,7 @@ try {
 } catch {
   /* pas de stockage */
 }
-if (forcedSeed) startVersus(true);
+if (forcedSeed) startMatch(params.has('solo') ? 'solo' : 'versus', true);
 else if (params.has('tuto')) startTutorial();
 else if (!introSeen) {
   // Premier lancement : les écrans d'explication, puis la carte guidée.
