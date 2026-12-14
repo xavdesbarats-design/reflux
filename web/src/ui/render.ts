@@ -1,6 +1,6 @@
 import { Game, Unit } from '../engine/game.js';
-import { hexToPixel } from '../engine/hex.js';
-import { UNITS } from '../engine/rules.js';
+import { Hex, hexToPixel } from '../engine/hex.js';
+import { MAX_HP, Terrain, UNITS, UnitKind } from '../engine/rules.js';
 
 /**
  * Rendu canvas, style encrage : trait noir épais, papier clair, aplats codés
@@ -27,6 +27,14 @@ export interface Camera {
 export interface Overlay {
   selected: Unit | null;
   reachable: Map<string, number>;
+  /** Unités adverses attaquables par l'unité sélectionnée. */
+  targets: Unit[];
+  /** Cible dont on affiche l'aperçu des dégâts. */
+  aimed: Unit | null;
+  /** Cases de débarquement possibles. */
+  unload: Hex[];
+  /** Cases désignées par le tutoriel. */
+  marks: Hex[];
 }
 
 export class Renderer {
@@ -116,11 +124,56 @@ export class Renderer {
       ctx.stroke();
     }
 
-    // 6. Unités
+    // 5 bis. Cases de débarquement
+    for (const h of ov.unload) {
+      const p = hexToPixel(h.q, h.r);
+      hexPath(ctx, p.x, p.y, 0.86);
+      ctx.fillStyle = 'rgba(255,255,255,.55)';
+      ctx.fill();
+      ctx.lineWidth = 0.1;
+      ctx.setLineDash([0.2, 0.12]);
+      ctx.strokeStyle = INK;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 6. Unités (les passagers d'une barge ne sont pas dessinés)
     for (const u of s.units) {
+      if (u.aboard !== null) continue;
       const p = hexToPixel(u.q, u.r);
       const tired = u.owner === s.current && u.acted;
-      drawUnit(ctx, u, p.x, p.y, tired, game.isStranded(u));
+      const passengers = s.units.filter((o) => o.aboard === u.id).length;
+      drawUnit(ctx, u, p.x, p.y, tired, game.isStranded(u), passengers);
+    }
+
+    // 7. Cibles : réticule encré
+    for (const t of ov.targets) {
+      const p = hexToPixel(t.q, t.r);
+      reticle(ctx, p.x, p.y, t === ov.aimed);
+    }
+
+    // 8. Repères du tutoriel : double anneau et flèche
+    for (const h of ov.marks) {
+      const p = hexToPixel(h.q, h.r);
+      hexPath(ctx, p.x, p.y, 1.04);
+      ctx.lineWidth = 0.22;
+      ctx.strokeStyle = '#fff';
+      ctx.stroke();
+      ctx.lineWidth = 0.09;
+      ctx.setLineDash([0.22, 0.12]);
+      ctx.strokeStyle = INK;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - 1.05);
+      ctx.lineTo(p.x - 0.32, p.y - 1.6);
+      ctx.lineTo(p.x + 0.32, p.y - 1.6);
+      ctx.closePath();
+      ctx.fillStyle = '#fff';
+      ctx.fill();
+      ctx.lineWidth = 0.07;
+      ctx.strokeStyle = INK;
+      ctx.stroke();
     }
     if (ov.selected) {
       const p = hexToPixel(ov.selected.q, ov.selected.r);
@@ -301,7 +354,7 @@ function drawDeposit(ctx: CanvasRenderingContext2D, x: number, y: number, amount
 }
 
 /** Silhouettes vues de dessus, couleur du camp, contour encré. */
-function drawUnit(ctx: CanvasRenderingContext2D, u: Unit, x: number, y: number, tired: boolean, stranded: boolean): void {
+function drawUnit(ctx: CanvasRenderingContext2D, u: Unit, x: number, y: number, tired: boolean, stranded: boolean, passengers = 0): void {
   ctx.save();
   ctx.translate(x, y);
   if (u.owner === 1) ctx.rotate(Math.PI);
@@ -343,8 +396,46 @@ function drawUnit(ctx: CanvasRenderingContext2D, u: Unit, x: number, y: number, 
     ctx.lineTo(0.6, 0);
     ctx.lineWidth = 0.1;
     ctx.stroke();
+  } else if (u.kind === 'mortier') {
+    // Châssis court, plateforme ronde et long tube
+    roundRect(ctx, -0.4, -0.3, 0.6, 0.6, 0.08);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = INK;
+    ctx.fillRect(-0.44, -0.4, 0.68, 0.1);
+    ctx.fillRect(-0.44, 0.3, 0.68, 0.1);
+    ctx.beginPath();
+    ctx.arc(-0.1, 0, 0.22, 0, Math.PI * 2);
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = INK;
+    ctx.fillRect(-0.1, -0.08, 0.72, 0.16);
+    ctx.beginPath();
+    ctx.arc(-0.1, 0, 0.08, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (u.kind === 'vedette') {
+    // Vedette : coque fine et tourelle
+    ctx.beginPath();
+    ctx.moveTo(0.65, 0);
+    ctx.quadraticCurveTo(0.2, -0.24, -0.5, -0.18);
+    ctx.lineTo(-0.5, 0.18);
+    ctx.quadraticCurveTo(0.2, 0.24, 0.65, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 0.13, 0, Math.PI * 2);
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0.1, 0);
+    ctx.lineTo(0.45, 0);
+    ctx.lineWidth = 0.08;
+    ctx.stroke();
   } else {
-    // Navires : coque effilée
+    // Barge : coque large et pont de chargement
     ctx.beginPath();
     ctx.moveTo(0.6, 0);
     ctx.quadraticCurveTo(0.3, -0.3, -0.5, -0.26);
@@ -371,11 +462,25 @@ function drawUnit(ctx: CanvasRenderingContext2D, u: Unit, x: number, y: number, 
     ctx.lineTo(cx, cy + 0.11);
     ctx.lineTo(cx - 0.09, cy);
     ctx.closePath();
-    ctx.fillStyle = i < u.cargo ? INK : '#fff';
+    // Minerai en noir, passagers (2 places chacun) à la couleur du camp
+    ctx.fillStyle = i < u.cargo ? INK : i < u.cargo + passengers * 2 ? PLAYER_COLOR[u.owner] : '#fff';
     ctx.fill();
     ctx.lineWidth = 0.035;
     ctx.strokeStyle = INK;
     ctx.stroke();
+  }
+
+  if (u.hp < MAX_HP) {
+    // Points de vie restants
+    ctx.beginPath();
+    ctx.arc(x - 0.5, y - 0.45, 0.22, 0, Math.PI * 2);
+    ctx.fillStyle = INK;
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 0.3px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(u.hp), x - 0.5, y - 0.43);
   }
 
   if (stranded) {
@@ -399,3 +504,56 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.closePath();
 }
 
+
+function reticle(ctx: CanvasRenderingContext2D, x: number, y: number, strong: boolean): void {
+  ctx.save();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = strong ? 0.2 : 0.16;
+  const draw = () => {
+    ctx.beginPath();
+    ctx.arc(x, y, 0.72, 0, Math.PI * 2);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      ctx.moveTo(x + dx * 0.5, y + dy * 0.5);
+      ctx.lineTo(x + dx * 0.95, y + dy * 0.95);
+    }
+    ctx.stroke();
+  };
+  draw();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = strong ? 0.1 : 0.07;
+  draw();
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- Vignettes (écrans d'explication)
+
+/** Dessine une case isolée, éventuellement sous l'eau, centrée en (x, y) unités. */
+export function drawTile(ctx: CanvasRenderingContext2D, t: Terrain, water: boolean, x: number, y: number, seed = 1): void {
+  hexPath(ctx, x, y, 1);
+  if (water) {
+    ctx.fillStyle = t === 'mer' ? SEA : FLOOD;
+    ctx.fill();
+    waves(ctx, x, y, seed, t === 'mer' ? 'rgba(255,255,255,.35)' : 'rgba(255,255,255,.6)');
+  } else {
+    ctx.fillStyle = PAPER;
+    ctx.fill();
+    texture(ctx, t, x, y, seed);
+  }
+  hexPath(ctx, x, y, 1);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 0.07;
+  ctx.stroke();
+}
+
+export function drawUnitIcon(ctx: CanvasRenderingContext2D, kind: UnitKind, owner: 0 | 1, x: number, y: number): void {
+  const u: Unit = { id: 0, owner, kind, q: 0, r: 0, hp: MAX_HP, cargo: 0, aboard: null, moved: false, acted: false };
+  drawUnit(ctx, u, x, y, false, false);
+}
+
+export function drawBaseIcon(ctx: CanvasRenderingContext2D, owner: 0 | 1, x: number, y: number): void {
+  drawBase(ctx, { x, y }, PLAYER_COLOR[owner]);
+}
+
+export function drawDepositIcon(ctx: CanvasRenderingContext2D, x: number, y: number, amount: number): void {
+  drawDeposit(ctx, x, y, amount, false);
+}

@@ -10,7 +10,8 @@ Même stack que KaijuX : TypeScript pur sans dépendance d'exécution, rendu can
 | Dossier | Contenu |
 |---|---|
 | `web/src/engine/` | Moteur pur et déterministe : géométrie hexagonale (`hex.ts`), règles et chiffres (`rules.ts`), état et ordres d'une partie (`game.ts`), aléatoire (`rng.ts`) |
-| `web/src/world/` | Génération de carte symétrique à partir d'une graine |
+| `web/src/world/` | Génération de carte symétrique à partir d'une graine ; carte du tutoriel (`tutorial.ts`) |
+| `web/src/ui/intro.ts`, `web/src/ui/tutorial.ts` | Écrans d'explication et étapes du tutoriel guidé |
 | `web/src/ui/render.ts` | Rendu encré : cases, marée, bases, gisements, unités |
 | `web/src/main.ts` | Caméra (glisser, pincer, molette), entrées, interface, sauvegarde |
 | `app/src/main/assets/www/` | La web-app servie au navigateur et embarquée dans l'APK (`js/` est produit par la compilation) |
@@ -31,10 +32,14 @@ Sur iPad : ouvrir la page dans Safari puis « Sur l'écran d'accueil ».
 2. L'APK est publié sur la branche **`builds`** (`Reflux.apk`) et en artefact `reflux-apk`.
 3. Sur le téléphone : télécharger `Reflux.apk`, l'ouvrir, autoriser « Installer des applis inconnues ».
 
-## Règles du jalon 1
+## Règles (jalon 2)
 
+- Au premier lancement : 6 écrans d'explication, puis un tutoriel guidé sur une petite carte (`?tuto` dans l'URL pour le relancer). Ensuite, menu : partie à deux, tutoriel, règles.
 - Deux joueurs sur le même appareil, 20 tours. Chaque unité se déplace une fois puis agit une fois.
 - Marée sur 4 tours : basse, montante, haute, descendante. Les récifs sont à sec à marée basse seulement, les marais sont noyés à marée haute. Les cases en pointillé changent au tour suivant.
-- Une unité terrestre recouverte est noyée, un navire à sec est échoué : immobilisés jusqu'au changement de marée.
-- La foreuse extrait le minerai d'un gisement (1 par action, 2 au plus) et le dépose à sa base ou le charge dans une barge adjacente.
-- Fin de partie : score = minerai en stock + 1 par unité à 2 cases ou moins de sa base.
+- Une unité terrestre recouverte est noyée, un navire à sec est échoué : immobilisés et sans riposte jusqu'au changement de marée.
+- La foreuse extrait le minerai (1 par action, 2 au plus) et le dépose à sa base ou le charge dans une barge adjacente.
+- La barge transporte 4 minerais ou 2 unités terrestres : on embarque en déplaçant l'unité sur la barge, on débarque sur une terre adjacente.
+- Combat sans hasard : dégâts = table attaquant × cible × PV de l'attaquant ÷ 10 × (1 − abri du terrain), riposte au contact, aperçu avant de confirmer. Le mortier tire à 2–3 cases (+1 sur une crête) sans bouger, et ne riposte pas.
+- La base rapporte 1 minerai par tour et produit une unité par tour (les navires sont mis à l'eau à 3 cases au plus).
+- Victoire immédiate en terminant son tour avec une unité de combat terrestre sur la base adverse ; sinon, au tour 20, score = minerai en stock + 1 par unité à 2 cases ou moins de sa base.

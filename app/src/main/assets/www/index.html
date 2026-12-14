@@ -41,7 +41,54 @@
     #veil-title { margin: 0 0 8px; font-size: 30px; letter-spacing: .05em; border-bottom: 8px solid var(--c, #fff); padding-bottom: 6px; }
     #veil p { margin: 0 0 16px; }
     #veil button { font-size: 18px; padding: 8px 26px; }
-    @media (max-width: 720px) { .title { display: none; } body { font-size: 13px; } .tide { padding: 3px 5px; font-size: 12px; } }
+    button:disabled { opacity: .35; cursor: default; }
+    button.inv { background: #000; color: #fff; }
+    #card h2 small { font-size: 13px; font-weight: normal; }
+    #card .hint { border-top: 1.5px solid #000; padding-top: 6px; }
+    .prod { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+    #guide { position: fixed; left: 10px; bottom: max(10px, env(safe-area-inset-bottom)); width: min(460px, calc(100vw - 20px - min(320px, 46vw) - 16px)); background: #000; color: #fff; border: 3px solid #fff; box-shadow: 6px 6px 0 #000; padding: 10px 14px; }
+    #guide[hidden] { display: none; }
+    #guide p { margin: 0 0 6px; font-size: 16px; }
+    #guide .count { font-size: 12px; letter-spacing: .08em; opacity: .75; margin-bottom: 2px; }
+    #guide button { background: #000; color: #fff; border-color: #fff; }
+    #guide button.inv { background: #fff; color: #000; }
+    .overlay { position: fixed; inset: 0; background: #0d0d0d; display: flex; align-items: center; justify-content: center; padding: 16px; overflow-y: auto; }
+    .overlay[hidden] { display: none; }
+    .overlay .panel { background: #000; color: #fff; border: 3px solid #fff; padding: 20px 26px; max-width: 640px; width: 100%; }
+    .menu { display: flex; flex-direction: column; gap: 10px; align-items: stretch; text-align: center; max-width: 380px !important; }
+    .menu button { font-size: 18px; padding: 10px; background: #000; color: #fff; border-color: #fff; }
+    .menu button.inv { background: #fff; color: #000; }
+    .menu small { font-size: 13px; }
+    .logo { font-size: 48px; letter-spacing: .3em; margin: 6px 0 0; padding-left: .3em; }
+    .sub { margin: 0 0 12px; font-style: italic; }
+    .intro { text-align: center; }
+    .intro .count { font-size: 12px; letter-spacing: .08em; opacity: .7; margin: 0 0 8px; }
+    .intro canvas { display: block; margin: 0 auto 10px; max-width: 100%; }
+    .intro h1 { font-size: 26px; margin: 0 0 8px; border-bottom: 6px solid var(--c, #fff); display: inline-block; padding-bottom: 4px; }
+    .intro .text { text-align: left; margin: 0 0 14px; font-size: 16px; }
+    .intro button { background: #000; color: #fff; border-color: #fff; }
+    .intro button.inv { background: #fff; color: #000; }
+    .row.center { justify-content: center; }
+    *, *::before, *::after { box-sizing: border-box; }
+    /* Téléphone (paysage) et petites fenêtres : interface compacte */
+    @media (max-width: 960px), (max-height: 520px) {
+      .title { display: none; }
+      body { font-size: 13px; }
+      #bar { gap: 4px; }
+      .box, #who { padding: 2px 6px; }
+      button { min-height: 30px; padding: 2px 8px; }
+      .tide { padding: 2px 5px; font-size: 12px; }
+      #card { width: min(270px, 40vw); padding: 7px 9px; box-shadow: 4px 4px 0 #000; }
+      #card h2 { font-size: 16px; }
+      #card p { font-size: 12.5px; margin: 2px 0; }
+      #card .role { display: none; }
+      #guide { width: calc(100vw - 20px - min(270px, 40vw) - 12px); padding: 7px 10px; box-shadow: none; }
+      #guide p { font-size: 14px; margin-bottom: 4px; }
+      .overlay .panel { padding: 12px 16px; }
+      .intro h1 { font-size: 20px; }
+      .intro .text { font-size: 14px; }
+      .logo { font-size: 36px; }
+    }
   </style>
 </head>
 <body>
@@ -54,10 +101,12 @@
     <span id="tide" title="Marée : maintenant, puis les deux tours suivants"></span>
     <span class="spacer"></span>
     <button id="fit" title="Recadrer la carte">⤢</button>
-    <button id="new">Nouvelle partie</button>
+    <button id="menu-btn">Menu</button>
+    <button id="base-btn" title="Produire une unité">Base</button>
     <button id="end" class="main">Fin de tour</button>
   </div>
   <div id="card" hidden></div>
+  <div id="guide" hidden></div>
   <div id="veil" hidden>
     <div class="panel">
       <h1 id="veil-title"></h1>
@@ -65,6 +114,8 @@
       <button id="veil-btn">Jouer</button>
     </div>
   </div>
+  <div id="menu" class="overlay" hidden></div>
+  <div id="intro" class="overlay" hidden></div>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>

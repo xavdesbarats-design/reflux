@@ -1,9 +1,12 @@
 import { Hex, distance, key, neighbors } from './hex.js';
-import { BASE_INCOME, HOME_RADIUS, LAST_ROUND, Terrain, TideLevel, UNITS, UnitKind, isWater, moveCost, tideLevel } from './rules.js';
+import {
+  BASE_DEFENSE, BASE_INCOME, DAMAGE, HOME_RADIUS, LAST_ROUND, MAX_HP, NAVAL_SPAWN_RADIUS, PASSENGER_SLOTS, RANGE, RIDGE_RANGE_BONUS,
+  TERRAIN_DEFENSE, Terrain, TideLevel, UNITS, UnitKind, isIndirect, isWater, moveCost, tideLevel,
+} from './rules.js';
 import { Cell, Deposit, generateMap, nearestSea } from '../world/mapgen.js';
 
 /**
- * État et règles d'une partie (jalon 1 : déplacement, marée, minerai).
+ * État et règles d'une partie.
  * Tout l'état est un objet JSON simple : sauvegarde = JSON.stringify(game.state).
  * Aucune part de hasard en cours de partie : seule la carte dépend de la graine.
  */
@@ -16,54 +19,70 @@ export interface Unit {
   kind: UnitKind;
   q: number;
   r: number;
+  /** Points de vie, de 1 à 10. */
+  hp: number;
   /** Minerai transporté. */
   cargo: number;
+  /** Identifiant de la barge qui transporte l'unité, sinon null. */
+  aboard: number | null;
   moved: boolean;
   acted: boolean;
 }
 
+export type EndReason = 'score' | 'capture';
+
 export interface GameState {
-  version: 1;
+  version: 2;
   seed: number;
   cells: Cell[];
   bases: [Hex, Hex];
   deposits: Deposit[];
   units: Unit[];
-  /** Tour de table, de 1 à LAST_ROUND ; la marée avance à chaque tour. */
+  /** Tour de table, de 1 à lastRound ; la marée avance à chaque tour. */
   round: number;
+  lastRound: number;
+  /** Décalage du cycle de marée (scénarios). */
+  tideOffset: number;
   current: Player;
   stock: [number, number];
+  /** La base du joueur courant a déjà produit ce tour-ci. */
+  produced: boolean;
   nextId: number;
   over: boolean;
+  winner: Player | null;
+  endReason: EndReason | null;
 }
 
-export type Action = 'extraire' | 'deposer' | 'transferer';
+export type Action = 'extraire' | 'deposer' | 'transferer' | 'attaquer' | 'debarquer';
+
+export interface Scenario {
+  cells: Cell[];
+  bases: [Hex, Hex];
+  deposits: Deposit[];
+  units: { owner: Player; kind: UnitKind; q: number; r: number; hp?: number; cargo?: number }[];
+  stock: [number, number];
+  tideOffset: number;
+  lastRound: number;
+}
+
+export interface AttackPreview {
+  damage: number;
+  /** Dégâts de la riposte (0 si la cible est détruite ou ne peut pas riposter). */
+  counter: number;
+}
 
 export class Game {
   state: GameState;
   private terrain = new Map<string, Terrain>();
 
-  constructor(state: GameState) {
-    this.state = state;
-    for (const c of state.cells) this.terrain.set(key(c.q, c.r), c.t);
+  constructor(state: GameState | (Omit<GameState, 'version'> & { version: number })) {
+    this.state = migrate(state);
+    for (const c of this.state.cells) this.terrain.set(key(c.q, c.r), c.t);
   }
 
   static create(seed: number): Game {
     const map = generateMap(seed);
-    const state: GameState = {
-      version: 1,
-      seed,
-      cells: map.cells,
-      bases: map.bases,
-      deposits: map.deposits,
-      units: [],
-      round: 1,
-      current: 0,
-      stock: [0, 0],
-      nextId: 1,
-      over: false,
-    };
-    const g = new Game(state);
+    const g = new Game(emptyState(seed, map.cells, map.bases, map.deposits));
     // Armée de départ du joueur 1, puis la même en miroir pour le joueur 2.
     const b = map.bases[0];
     const land = neighbors(b).filter((n) => g.terrainAt(n.q, n.r) === 'plaine');
@@ -84,6 +103,22 @@ export class Game {
     return g;
   }
 
+  /** Partie préparée à la main (tutoriel). */
+  static fromScenario(sc: Scenario): Game {
+    const st = emptyState(0, sc.cells, sc.bases, sc.deposits);
+    st.tideOffset = sc.tideOffset;
+    st.lastRound = sc.lastRound;
+    const g = new Game(st);
+    for (const u of sc.units) {
+      const n = g.spawn(u.owner, u.kind, u);
+      n.hp = u.hp ?? MAX_HP;
+      n.cargo = u.cargo ?? 0;
+    }
+    st.stock = [...sc.stock];
+    for (const u of st.units) u.moved = u.acted = false;
+    return g;
+  }
+
   // ------------------------------------------------------------ Lecture
 
   terrainAt(q: number, r: number): Terrain | undefined {
@@ -92,7 +127,7 @@ export class Game {
 
   /** Phase de marée (0 basse, 1 montante, 2 haute, 3 descendante) d'un tour donné. */
   phase(round = this.state.round): number {
-    return (round - 1) % 4;
+    return (round - 1 + this.state.tideOffset) % 4;
   }
 
   level(round = this.state.round): TideLevel {
@@ -104,12 +139,22 @@ export class Game {
     return t !== undefined && isWater(t, this.level(round));
   }
 
+  /** Unité visible sur la case (les passagers d'une barge n'y sont pas comptés). */
   unitAt(q: number, r: number): Unit | undefined {
-    return this.state.units.find((u) => u.q === q && u.r === r);
+    return this.state.units.find((u) => u.q === q && u.r === r && u.aboard === null);
   }
 
   unitById(id: number): Unit | undefined {
     return this.state.units.find((u) => u.id === id);
+  }
+
+  passengers(barge: Unit): Unit[] {
+    return this.state.units.filter((u) => u.aboard === barge.id);
+  }
+
+  /** Places libres dans une barge (minerai : 1 place, unité : 2 places). */
+  freeSlots(barge: Unit): number {
+    return UNITS.barge.cargo - barge.cargo - PASSENGER_SLOTS * this.passengers(barge).length;
   }
 
   depositAt(q: number, r: number): Deposit | undefined {
@@ -123,6 +168,7 @@ export class Game {
 
   /** Unité terrestre sous l'eau (noyée) ou navire à sec (échoué) : immobilisée. */
   isStranded(u: Unit): boolean {
+    if (u.aboard !== null) return false;
     const water = this.waterAt(u.q, u.r);
     return UNITS[u.kind].medium === 'terre' ? water : !water;
   }
@@ -140,15 +186,15 @@ export class Game {
   /**
    * Cases atteignables (coût minimal), parcours de Dijkstra.
    * On traverse ses propres unités mais pas celles de l'adversaire ;
-   * on ne s'arrête que sur une case libre.
+   * on ne s'arrête que sur une case libre, ou dans une barge alliée qui a de la place.
    */
   reachable(u: Unit): Map<string, number> {
     const out = new Map<string, number>();
-    if (!this.isReady(u) || u.moved) return out;
+    if (!this.isReady(u) || u.moved || u.aboard !== null) return out;
     const level = this.level();
     const budget = UNITS[u.kind].move;
     const best = new Map<string, number>([[key(u.q, u.r), 0]]);
-    let open: { h: Hex; c: number }[] = [{ h: { q: u.q, r: u.r }, c: 0 }];
+    const open: { h: Hex; c: number }[] = [{ h: { q: u.q, r: u.r }, c: 0 }];
     while (open.length) {
       open.sort((a, b) => a.c - b.c);
       const { h, c } = open.shift()!;
@@ -170,25 +216,101 @@ export class Game {
       const [q, r] = k.split(',').map(Number);
       if (!this.unitAt(q, r)) out.set(k, c);
     }
+    // Embarquement : une case de plus vers une barge alliée adjacente.
+    if (UNITS[u.kind].medium === 'terre') {
+      for (const b of this.state.units) {
+        if (b.kind !== 'barge' || b.owner !== u.owner || b.aboard !== null) continue;
+        if (this.freeSlots(b) < PASSENGER_SLOTS) continue;
+        let cost = Infinity;
+        for (const n of neighbors(b)) {
+          const c = best.get(key(n.q, n.r));
+          if (c !== undefined) cost = Math.min(cost, c + 1);
+        }
+        if (cost <= budget) out.set(key(b.q, b.r), cost);
+      }
+    }
     return out;
+  }
+
+  /** La case est-elle une barge alliée (embarquement) pour cette unité ? */
+  bargeFor(u: Unit, q: number, r: number): Unit | undefined {
+    const b = this.unitAt(q, r);
+    return b && b.kind === 'barge' && b.owner === u.owner && b !== u ? b : undefined;
   }
 
   /** Unités alliées adjacentes capables de recevoir du minerai. */
   private transferTarget(u: Unit): Unit | undefined {
     return neighbors(u)
       .map((n) => this.unitAt(n.q, n.r))
-      .find((o) => o && o.owner === u.owner && o.kind === 'barge' && o.cargo < UNITS.barge.cargo && !this.isStranded(o));
+      .find((o) => o && o.owner === u.owner && o.kind === 'barge' && this.freeSlots(o) > 0);
+  }
+
+  /** Portée d'attaque effective (le mortier gagne 1 case sur une crête). */
+  range(u: Unit): { min: number; max: number } | null {
+    const r = RANGE[u.kind];
+    if (!r) return null;
+    const bonus = isIndirect(u.kind) && this.terrainAt(u.q, u.r) === 'crete' ? RIDGE_RANGE_BONUS : 0;
+    return { min: r.min, max: r.max + bonus };
+  }
+
+  /** Cibles que l'unité peut attaquer maintenant. */
+  targets(u: Unit): Unit[] {
+    const r = this.range(u);
+    if (!r || !this.isReady(u) || u.aboard !== null) return [];
+    if (isIndirect(u.kind) && u.moved) return [];
+    return this.state.units.filter((o) => {
+      if (o.owner === u.owner || o.aboard !== null) return false;
+      const d = distance(u, o);
+      return d >= r.min && d <= r.max && DAMAGE[u.kind][o.kind] > 0;
+    });
+  }
+
+  private defense(u: Unit): number {
+    if (this.isStranded(u)) return 0;
+    if (this.baseOwner(u.q, u.r) !== undefined) return BASE_DEFENSE;
+    if (UNITS[u.kind].medium === 'eau') return 0;
+    return TERRAIN_DEFENSE[this.terrainAt(u.q, u.r)!];
+  }
+
+  private damage(att: Unit, attHp: number, def: Unit): number {
+    const base = DAMAGE[att.kind][def.kind];
+    return Math.max(base > 0 ? 1 : 0, Math.round((base * attHp) / MAX_HP * (1 - this.defense(def))));
+  }
+
+  /** Dégâts annoncés avant de confirmer une attaque (le combat n'a aucun hasard). */
+  preview(att: Unit, def: Unit): AttackPreview {
+    const damage = Math.min(def.hp, this.damage(att, att.hp, def));
+    const left = def.hp - damage;
+    let counter = 0;
+    const r = this.range(def);
+    const d = distance(att, def);
+    if (left > 0 && r && !isIndirect(def.kind) && !this.isStranded(def) && d >= r.min && d <= r.max) {
+      counter = Math.min(att.hp, this.damage(def, left, att));
+    }
+    return { damage, counter };
   }
 
   /** Actions possibles pour l'unité, dans l'ordre d'affichage. */
   actions(u: Unit): Action[] {
     if (!this.isReady(u)) return [];
     const out: Action[] = [];
+    if (u.aboard !== null) return out;
     const def = UNITS[u.kind];
+    if (this.targets(u).length) out.push('attaquer');
     if (u.kind === 'foreuse' && u.cargo < def.cargo && this.depositAt(u.q, u.r)) out.push('extraire');
     if (u.cargo > 0 && distance(u, this.state.bases[u.owner]) <= 1) out.push('deposer');
     if (u.kind === 'foreuse' && u.cargo > 0 && this.transferTarget(u)) out.push('transferer');
+    if (u.kind === 'barge' && this.passengers(u).some((p) => !p.acted) && this.unloadCells(u).length) out.push('debarquer');
     return out;
+  }
+
+  /** Cases où une barge peut débarquer un passager : terre ferme libre adjacente. */
+  unloadCells(barge: Unit): Hex[] {
+    const level = this.level();
+    return neighbors(barge).filter((n) => {
+      const t = this.terrainAt(n.q, n.r);
+      return t && !isWater(t, level) && !this.unitAt(n.q, n.r);
+    });
   }
 
   /** Score : minerai en stock + 1 par unité proche de sa base. */
@@ -198,19 +320,47 @@ export class Game {
     return this.state.stock[p] + home;
   }
 
-  winner(): Player | null {
-    const a = this.score(0);
-    const b = this.score(1);
-    return a === b ? null : a > b ? 0 : 1;
+  // ------------------------------------------------------------ Production
+
+  /** Case où apparaîtrait une unité produite, ou null si la base est encombrée. */
+  spawnCell(kind: UnitKind): Hex | null {
+    const base = this.state.bases[this.state.current];
+    if (UNITS[kind].medium === 'terre') return this.unitAt(base.q, base.r) ? null : base;
+    // Les navires sont mis à l'eau au plus près de la base, à 3 cases au plus.
+    const docks = this.state.cells
+      .filter((c) => distance(c, base) <= NAVAL_SPAWN_RADIUS && this.waterAt(c.q, c.r) && !this.unitAt(c.q, c.r))
+      .sort((a, b) => distance(a, base) - distance(b, base) || a.q - b.q || a.r - b.r);
+    return docks.length ? { q: docks[0].q, r: docks[0].r } : null;
+  }
+
+  canProduce(kind: UnitKind): boolean {
+    const s = this.state;
+    return !s.over && !s.produced && s.stock[s.current] >= UNITS[kind].cost && this.spawnCell(kind) !== null;
+  }
+
+  produce(kind: UnitKind): Unit | null {
+    if (!this.canProduce(kind)) return null;
+    const at = this.spawnCell(kind)!;
+    this.state.stock[this.state.current] -= UNITS[kind].cost;
+    this.state.produced = true;
+    const u = this.spawn(this.state.current, kind, at);
+    u.moved = u.acted = true;
+    return u;
   }
 
   // ------------------------------------------------------------ Ordres
 
   move(u: Unit, q: number, r: number): boolean {
     if (!this.reachable(u).has(key(q, r))) return false;
+    const barge = this.bargeFor(u, q, r);
     u.q = q;
     u.r = r;
     u.moved = true;
+    if (barge) {
+      // Embarquer termine l'activation.
+      u.aboard = barge.id;
+      u.acted = true;
+    }
     return true;
   }
 
@@ -223,7 +373,7 @@ export class Game {
   }
 
   act(u: Unit, a: Action): boolean {
-    if (!this.actions(u).includes(a)) return false;
+    if (!this.actions(u).includes(a) || a === 'attaquer' || a === 'debarquer') return false;
     if (a === 'extraire') {
       const d = this.depositAt(u.q, u.r)!;
       d.amount--;
@@ -233,11 +383,32 @@ export class Game {
       u.cargo = 0;
     } else if (a === 'transferer') {
       const t = this.transferTarget(u)!;
-      const n = Math.min(u.cargo, UNITS.barge.cargo - t.cargo);
+      const n = Math.min(u.cargo, this.freeSlots(t));
       t.cargo += n;
       u.cargo -= n;
     }
     this.wait(u);
+    return true;
+  }
+
+  attack(att: Unit, def: Unit): AttackPreview | null {
+    if (!this.targets(att).includes(def)) return null;
+    const p = this.preview(att, def);
+    def.hp -= p.damage;
+    att.hp -= p.counter;
+    for (const u of [def, att]) if (u.hp <= 0) this.destroy(u);
+    if (att.hp > 0) this.wait(att);
+    return p;
+  }
+
+  /** Débarque un passager sur une case de terre adjacente à la barge. */
+  unload(barge: Unit, passenger: Unit, q: number, r: number): boolean {
+    if (passenger.aboard !== barge.id || passenger.acted || barge.owner !== this.state.current) return false;
+    if (!this.unloadCells(barge).some((h) => h.q === q && h.r === r)) return false;
+    passenger.aboard = null;
+    passenger.q = q;
+    passenger.r = r;
+    passenger.moved = passenger.acted = true;
     return true;
   }
 
@@ -248,21 +419,37 @@ export class Game {
   }
 
   endTurn(): void {
-    if (this.state.over) return;
-    if (this.state.current === 1) {
-      if (this.state.round >= LAST_ROUND) {
-        this.state.over = true;
-        return;
-      }
-      this.state.round++;
+    const s = this.state;
+    if (s.over) return;
+    // Prise de la base adverse : une unité de combat terrestre y termine son tour.
+    const enemyBase = s.bases[s.current === 0 ? 1 : 0];
+    const raider = this.unitAt(enemyBase.q, enemyBase.r);
+    if (raider && raider.owner === s.current && RANGE[raider.kind] && UNITS[raider.kind].medium === 'terre') {
+      return this.finish(s.current, 'capture');
     }
-    this.state.current = this.state.current === 0 ? 1 : 0;
+    if (s.current === 1) {
+      if (s.round >= s.lastRound) return this.finish(null, 'score');
+      s.round++;
+    }
+    s.current = s.current === 0 ? 1 : 0;
     this.beginTurn();
+  }
+
+  private finish(winner: Player | null, reason: EndReason): void {
+    const s = this.state;
+    s.over = true;
+    s.endReason = reason;
+    if (reason === 'score') {
+      const a = this.score(0);
+      const b = this.score(1);
+      s.winner = a === b ? null : a > b ? 0 : 1;
+    } else s.winner = winner;
   }
 
   private beginTurn(): void {
     const p = this.state.current;
     this.state.stock[p] += BASE_INCOME;
+    this.state.produced = false;
     for (const u of this.state.units) {
       if (u.owner !== p) continue;
       u.moved = false;
@@ -270,9 +457,38 @@ export class Game {
     }
   }
 
+  private destroy(u: Unit): void {
+    const gone = new Set([u.id, ...this.passengers(u).map((p) => p.id)]);
+    this.state.units = this.state.units.filter((o) => !gone.has(o.id));
+  }
+
   private spawn(owner: Player, kind: UnitKind, at: Hex): Unit {
-    const u: Unit = { id: this.state.nextId++, owner, kind, q: at.q, r: at.r, cargo: 0, moved: false, acted: false };
+    const u: Unit = { id: this.state.nextId++, owner, kind, q: at.q, r: at.r, hp: MAX_HP, cargo: 0, aboard: null, moved: false, acted: false };
     this.state.units.push(u);
     return u;
   }
+}
+
+function emptyState(seed: number, cells: Cell[], bases: [Hex, Hex], deposits: Deposit[]): GameState {
+  return {
+    version: 2, seed, cells, bases, deposits, units: [], round: 1, lastRound: LAST_ROUND, tideOffset: 0,
+    current: 0, stock: [0, 0], produced: false, nextId: 1, over: false, winner: null, endReason: null,
+  };
+}
+
+/** Met à niveau une sauvegarde du jalon 1. */
+function migrate(s: Omit<GameState, 'version'> & { version: number }): GameState {
+  if (s.version === 2) return s as GameState;
+  const st = s as GameState;
+  st.version = 2;
+  st.lastRound ??= LAST_ROUND;
+  st.tideOffset ??= 0;
+  st.produced ??= false;
+  st.winner ??= null;
+  st.endReason ??= st.over ? 'score' : null;
+  for (const u of st.units) {
+    u.hp ??= MAX_HP;
+    u.aboard ??= null;
+  }
+  return st;
 }

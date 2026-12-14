@@ -1,42 +1,46 @@
 import { Action, Game, GameState, Unit } from './engine/game.js';
 import { Hex, hexToPixel, key, pixelToHex } from './engine/hex.js';
-import { LAST_ROUND, TERRAIN_LABEL, TIDE_PHASE_LABEL, UNITS } from './engine/rules.js';
+import { MAX_HP, TERRAIN_LABEL, TIDE_PHASE_LABEL, UNITS, UnitKind } from './engine/rules.js';
 import { seedFromString } from './engine/rng.js';
+import { showIntro } from './ui/intro.js';
 import { Camera, PLAYER_COLOR, PLAYER_NAME, Renderer } from './ui/render.js';
+import { OUTRO, STEPS } from './ui/tutorial.js';
+import { tutorialScenario } from './world/tutorial.js';
 
 /**
- * Reflux — jalon 1 : carte hexagonale jouable à deux sur le même appareil.
- * Ce module gère la sauvegarde, la caméra, les entrées (doigt et souris) et l'interface.
+ * Reflux — interface : menu, partie à deux sur le même appareil, tutoriel guidé.
+ * Ce module gère la sauvegarde, la caméra, les entrées (doigt et souris) et les panneaux.
  */
 
 const SAVE_KEY = 'reflux.partie.v1';
+const INTRO_KEY = 'reflux.intro.vue';
 const params = new URLSearchParams(location.search);
 const forcedSeed = params.get('seed');
 
 // ---------------------------------------------------------------- Partie et sauvegarde
 
+type Mode = 'versus' | 'tutorial';
+let mode: Mode = 'versus';
+
 function newGame(): Game {
   return Game.create(seedFromString(forcedSeed ?? String(Date.now())));
 }
 
-function loadGame(): Game {
-  if (forcedSeed) return newGame();
+function savedGame(): Game | null {
+  if (forcedSeed) return null;
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    if (raw) {
-      const s = JSON.parse(raw) as GameState;
-      if (s.version === 1) return new Game(s);
-    }
+    if (raw) return new Game(JSON.parse(raw) as GameState);
   } catch {
-    /* sauvegarde illisible : nouvelle partie */
+    /* sauvegarde illisible */
   }
-  return newGame();
+  return null;
 }
 
-let game = loadGame();
+let game = savedGame() ?? newGame();
 
 function persist(): void {
-  if (forcedSeed) return;
+  if (forcedSeed || mode !== 'versus') return;
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify(game.state));
   } catch {
@@ -51,6 +55,7 @@ const canvas = document.getElementById('scene') as HTMLCanvasElement;
 const renderer = new Renderer(canvas.getContext('2d')!);
 const cam: Camera = { x: 0, y: 0, scale: 40 };
 let dpr = 1;
+const $ = (id: string) => document.getElementById(id)!;
 
 function mapBounds(): { minX: number; maxX: number; minY: number; maxY: number } {
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -64,19 +69,26 @@ function mapBounds(): { minX: number; maxX: number; minY: number; maxY: number }
   return { minX, maxX, minY, maxY };
 }
 
-/** Échelle qui montre toute la carte, sous la barre du haut. */
+/** Marges réservées à l'interface (barre en haut, consigne du tutoriel en bas). */
+function insets(): { top: number; bottom: number } {
+  const top = ($('bar').offsetHeight + 14) * dpr;
+  const guide = $('guide');
+  const bottom = guide.hidden ? 8 * dpr : (guide.offsetHeight + 16) * dpr;
+  return { top, bottom };
+}
+
 function fitScale(): number {
   const b = mapBounds();
-  const top = (document.getElementById('bar')!.offsetHeight + 12) * dpr;
-  return Math.min(canvas.width / (b.maxX - b.minX), (canvas.height - top) / (b.maxY - b.minY));
+  const { top, bottom } = insets();
+  return Math.min(canvas.width / (b.maxX - b.minX), (canvas.height - top - bottom) / (b.maxY - b.minY));
 }
 
 function fitView(): void {
   const b = mapBounds();
+  const { top, bottom } = insets();
   cam.scale = fitScale();
-  const top = (document.getElementById('bar')!.offsetHeight + 12) * dpr;
   cam.x = (b.minX + b.maxX) / 2;
-  cam.y = (b.minY + b.maxY) / 2 - top / 2 / cam.scale;
+  cam.y = (b.minY + b.maxY) / 2 - (top - bottom) / 2 / cam.scale;
 }
 
 function clampCamera(): void {
@@ -96,8 +108,118 @@ function resize(): void {
 }
 window.addEventListener('resize', resize);
 
-// ---------------------------------------------------------------- Sélection
+// ---------------------------------------------------------------- Tutoriel : autorisations
 
+type Ev =
+  | { t: 'select'; id: number }
+  | { t: 'move'; id: number; to: Hex }
+  | { t: 'action'; id: number; action: Action }
+  | { t: 'aim'; target: number }
+  | { t: 'attack'; id: number; target: number }
+  | { t: 'unload'; to: Hex }
+  | { t: 'base' }
+  | { t: 'produce'; what: UnitKind }
+  | { t: 'endTurn' }
+  | { t: 'continue' };
+
+let step = 0;
+const same = (a: Hex, b: Hex) => a.q === b.q && a.r === b.r;
+
+/** Le geste est-il autorisé à cette étape du tutoriel ? */
+function permit(ev: Ev): boolean {
+  if (mode !== 'tutorial') return true;
+  const x = STEPS[step]?.expect;
+  if (!x) return false;
+  switch (ev.t) {
+    case 'select':
+      return 'unit' in x && x.unit === ev.id;
+    case 'move':
+      return x.kind === 'move' && x.unit === ev.id && same(x.to, ev.to);
+    case 'action':
+      return (x.kind === 'action' && x.unit === ev.id && x.action === ev.action) || (x.kind === 'attack' && ev.action === 'attaquer');
+    case 'aim':
+    case 'attack':
+      return x.kind === 'attack' && x.target === ev.target;
+    case 'unload':
+      return x.kind === 'unload' && same(x.to, ev.to);
+    case 'base':
+      return x.kind === 'produce';
+    case 'produce':
+      return x.kind === 'produce' && x.what === ev.what;
+    case 'endTurn':
+      return x.kind === 'endTurn';
+    case 'continue':
+      return x.kind === 'continue';
+  }
+}
+
+/** Fait avancer le tutoriel si le geste accompli est celui attendu. */
+function progress(ev: Ev): void {
+  if (mode !== 'tutorial') return;
+  const x = STEPS[step]?.expect;
+  if (!x) return;
+  const ok =
+    (x.kind === 'select' && ev.t === 'select' && ev.id === x.unit) ||
+    (x.kind === 'move' && ev.t === 'move') ||
+    (x.kind === 'action' && ev.t === 'action' && ev.action === x.action) ||
+    (x.kind === 'attack' && ev.t === 'attack') ||
+    (x.kind === 'unload' && ev.t === 'unload') ||
+    (x.kind === 'produce' && ev.t === 'produce') ||
+    (x.kind === 'endTurn' && ev.t === 'endTurn') ||
+    (x.kind === 'continue' && ev.t === 'continue');
+  if (!ok) return;
+  step++;
+  enterStep();
+}
+
+function enterStep(): void {
+  const s = STEPS[step];
+  // Étape « sélectionne » déjà accomplie : on passe.
+  if (s && s.expect.kind === 'select' && selected?.id === s.expect.unit) {
+    step++;
+    return enterStep();
+  }
+  renderGuide();
+  refresh();
+}
+
+function renderGuide(): void {
+  const g = $('guide');
+  if (mode !== 'tutorial') {
+    g.hidden = true;
+    return;
+  }
+  g.hidden = false;
+  const s = STEPS[step];
+  if (!s) {
+    g.innerHTML = `<p>${OUTRO}</p><div class="row"><button class="inv" data-g="menu">Retour au menu</button><button data-g="versus">Lancer une partie à deux</button></div>`;
+    return;
+  }
+  g.innerHTML =
+    `<p class="count">Tutoriel · ${step + 1}/${STEPS.length}</p><p>${s.text}</p>` +
+    '<div class="row">' +
+    (s.expect.kind === 'continue' ? '<button class="inv" data-g="continue">Continuer</button>' : '') +
+    '<button data-g="quit">Quitter le tutoriel</button></div>';
+}
+
+$('guide').addEventListener('click', (e) => {
+  const k = (e.target as HTMLElement).dataset?.g;
+  if (k === 'continue' && permit({ t: 'continue' })) progress({ t: 'continue' });
+  else if (k === 'quit' || k === 'menu') showMenu();
+  else if (k === 'versus') startVersus(true);
+});
+
+// ---------------------------------------------------------------- Sélection et modes
+
+type Ui =
+  | { k: 'idle' }
+  | { k: 'attack' }
+  | { k: 'aim'; target: Unit }
+  | { k: 'unload'; passenger: Unit }
+  | { k: 'base' }
+  | { k: 'cell'; h: Hex };
+
+let ui: Ui = { k: 'idle' };
 let selected: Unit | null = null;
 /** Case de départ du dernier déplacement, pour pouvoir l'annuler. */
 let moveOrigin: Hex | null = null;
@@ -105,39 +227,91 @@ let moveOrigin: Hex | null = null;
 function select(u: Unit | null): void {
   selected = u;
   moveOrigin = null;
+  ui = { k: 'idle' };
   refresh();
 }
 
 function reachable(): Map<string, number> {
-  return selected ? game.reachable(selected) : new Map();
+  return selected && ui.k === 'idle' && !moveOrigin ? game.reachable(selected) : new Map();
 }
 
 function onTap(sx: number, sy: number): void {
   if (game.state.over) return;
   const w = renderer.screenToWorld(cam, sx * dpr, sy * dpr);
   const h = pixelToHex(w.x, w.y);
-  if (!game.terrainAt(h.q, h.r)) return select(null);
+  if (!game.terrainAt(h.q, h.r)) {
+    if (mode === 'versus') select(null);
+    return;
+  }
   const u = game.unitAt(h.q, h.r);
 
-  // Déplacement de l'unité sélectionnée
-  if (selected && !moveOrigin && reachable().has(key(h.q, h.r))) {
-    const from = { q: selected.q, r: selected.r };
-    game.move(selected, h.q, h.r);
-    moveOrigin = from;
-    persist();
+  // Choix d'une cible
+  if (selected && (ui.k === 'attack' || ui.k === 'aim' || ui.k === 'idle') && u && game.targets(selected).includes(u)) {
+    if (!permit({ t: 'aim', target: u.id })) return;
+    ui = { k: 'aim', target: u };
     refresh();
     return;
   }
-  // Une unité déplacée doit d'abord finir son ordre
+  // Débarquement
+  if (selected && ui.k === 'unload') {
+    if (game.unloadCells(selected).some((c) => same(c, h))) {
+      if (!permit({ t: 'unload', to: h })) return;
+      game.unload(selected, ui.passenger, h.q, h.r);
+      persist();
+      select(null);
+      progress({ t: 'unload', to: h });
+    } else if (mode === 'versus') {
+      ui = { k: 'idle' };
+      refresh();
+    }
+    return;
+  }
+  // Déplacement de l'unité sélectionnée
+  if (selected && reachable().has(key(h.q, h.r))) {
+    if (!permit({ t: 'move', id: selected.id, to: h })) return;
+    const from = { q: selected.q, r: selected.r };
+    game.move(selected, h.q, h.r);
+    const embarked = selected.aboard !== null;
+    persist();
+    if (embarked) select(null);
+    else {
+      moveOrigin = from;
+      refresh();
+    }
+    progress({ t: 'move', id: 0, to: h });
+    return;
+  }
+  if (mode === 'tutorial') {
+    // Dans le tutoriel, seuls les gestes attendus comptent.
+    if (u && u !== selected && permit({ t: 'select', id: u.id })) {
+      select(u);
+      progress({ t: 'select', id: u.id });
+    } else if (!u && isOwnBase(h) && permit({ t: 'base' })) {
+      selected = null;
+      ui = { k: 'base' };
+      refresh();
+    }
+    return;
+  }
+  // Partie à deux
   if (selected && moveOrigin) {
     if (u === selected) return;
     finishUnit();
   }
   if (u) select(u === selected ? null : u);
-  else {
+  else if (isOwnBase(h)) {
     select(null);
-    showCell(h);
+    ui = { k: 'base' };
+    refresh();
+  } else {
+    select(null);
+    ui = { k: 'cell', h };
+    refresh();
   }
+}
+
+function isOwnBase(h: Hex): boolean {
+  return game.baseOwner(h.q, h.r) === game.state.current;
 }
 
 /** L'unité déplacée sans agir est considérée comme ayant fini. */
@@ -146,146 +320,270 @@ function finishUnit(): void {
   persist();
 }
 
-// ---------------------------------------------------------------- Interface
+// ---------------------------------------------------------------- Panneaux
 
-const $ = (id: string) => document.getElementById(id)!;
 const ACTION_LABEL: Record<Action, string> = {
+  attaquer: 'Attaquer',
   extraire: 'Extraire',
   deposer: 'Déposer à la base',
   transferer: 'Charger la barge',
+  debarquer: 'Débarquer',
 };
 
 function refresh(): void {
   const s = game.state;
-  // Barre du haut
-  $('round').textContent = `Tour ${s.round}/${LAST_ROUND}`;
+  $('round').textContent = `Tour ${s.round}/${s.lastRound}`;
   const who = $('who');
   who.textContent = PLAYER_NAME[s.current];
   who.style.background = PLAYER_COLOR[s.current];
   $('stock0').textContent = String(s.stock[0]);
   $('stock1').textContent = String(s.stock[1]);
-  const tide = [0, 1, 2].map((i) => {
-    const r = s.round + i;
-    if (r > LAST_ROUND) return '';
-    const lvl = game.level(r);
-    return `<span class="tide l${lvl}${i === 0 ? ' now' : ''}" title="Tour ${r}">${TIDE_PHASE_LABEL[game.phase(r)]}</span>`;
-  });
-  $('tide').innerHTML = tide.join('');
-
-  // Fiche d'unité
-  const card = $('card');
-  if (!selected) {
-    card.hidden = true;
-  } else {
-    const u = selected;
-    const def = UNITS[u.kind];
-    const status = game.strandedLabel(u);
-    const state = status ? `Immobilisée : ${status}` : u.owner !== s.current ? 'Unité adverse' : u.acted ? 'A terminé son tour' : u.moved ? 'Déplacée' : 'Prête';
-    const t = game.terrainAt(u.q, u.r)!;
-    card.innerHTML =
-      `<h2 style="--c:${PLAYER_COLOR[u.owner]}">${def.label}</h2>` +
-      `<p class="role">${def.role}</p>` +
-      `<p>${state} · ${TERRAIN_LABEL[t]}${def.cargo ? ` · minerai ${u.cargo}/${def.cargo}` : ''}</p>` +
-      '<div class="row" id="acts"></div>';
-    const acts = $('acts');
-    for (const a of game.actions(u)) acts.appendChild(button(ACTION_LABEL[a], () => doAction(a)));
-    if (moveOrigin && !u.acted) {
-      acts.appendChild(button('Terminer', () => { finishUnit(); select(null); }));
-      acts.appendChild(button('Annuler', () => { game.undoMove(u, moveOrigin!); moveOrigin = null; persist(); refresh(); }));
-    } else if (game.isReady(u) && !u.moved && game.actions(u).length) {
-      acts.appendChild(button('Terminer', () => { game.wait(u); persist(); select(null); }));
-    }
-    card.hidden = false;
-  }
+  $('tide').innerHTML = [0, 1, 2]
+    .map((i) => {
+      const r = s.round + i;
+      if (r > s.lastRound) return '';
+      return `<span class="tide l${game.level(r)}${i === 0 ? ' now' : ''}" title="Tour ${r}">${TIDE_PHASE_LABEL[game.phase(r)]}</span>`;
+    })
+    .join('');
+  ($('end') as HTMLButtonElement).disabled = mode === 'tutorial' && !permit({ t: 'endTurn' });
+  renderCard();
   requestDraw();
 }
 
-function showCell(h: Hex): void {
-  const t = game.terrainAt(h.q, h.r)!;
-  const d = game.depositAt(h.q, h.r);
-  const water = game.waterAt(h.q, h.r);
-  const base = game.baseOwner(h.q, h.r);
+function renderCard(): void {
   const card = $('card');
-  card.innerHTML =
-    `<h2>${base !== undefined ? 'Base ' + PLAYER_NAME[base] : TERRAIN_LABEL[t]}</h2>` +
-    `<p>${water ? 'Sous l’eau' : 'À sec'}${d ? ` · gisement : ${d.amount} minerai` : ''}</p>`;
+  card.innerHTML = '';
+  card.hidden = true;
+  if (ui.k === 'base') return baseCard(card);
+  if (ui.k === 'cell') return cellCard(card, ui.h);
+  if (!selected) return;
+  const u = selected;
+  const s = game.state;
+  const def = UNITS[u.kind];
+  const status = game.strandedLabel(u);
+  const state = status ? `Immobilisée : ${status}` : u.owner !== s.current ? 'Unité adverse' : u.acted ? 'A terminé son tour' : u.moved ? 'Déplacée' : 'Prête';
+  const t = game.terrainAt(u.q, u.r)!;
+  let html =
+    `<h2 style="--c:${PLAYER_COLOR[u.owner]}">${def.label} <small>${u.hp}/${MAX_HP} PV</small></h2>` +
+    `<p class="role">${def.role}</p>` +
+    `<p>${state} · ${TERRAIN_LABEL[t]}${u.kind === 'foreuse' ? ` · minerai ${u.cargo}/${def.cargo}` : ''}</p>`;
+  if (u.kind === 'barge') {
+    const pas = game.passengers(u).map((p) => UNITS[p.kind].label.toLowerCase());
+    html += `<p>À bord : ${u.cargo} minerai${pas.length ? ', ' + pas.join(', ') : ''}</p>`;
+  }
+  if (ui.k === 'attack') html += '<p class="hint">Touche une cible marquée d’un réticule.</p>';
+  if (ui.k === 'unload') html += '<p class="hint">Touche une case en pointillé pour débarquer.</p>';
+  if (ui.k === 'aim') {
+    const p = game.preview(u, ui.target);
+    const left = ui.target.hp - p.damage;
+    html +=
+      `<p class="hint">${UNITS[ui.target.kind].label} adverse : <b>−${p.damage} PV</b> (${left > 0 ? `reste ${left}` : 'détruite'}).` +
+      ` Riposte : ${p.counter ? `<b>−${p.counter} PV</b> pour toi` : 'aucune'}.</p>`;
+  }
+  card.innerHTML = html + '<div class="row" id="acts"></div>';
+  const acts = $('acts');
+  const add = (label: string, fn: () => void, main = false) => acts.appendChild(button(label, fn, main));
+
+  if (ui.k === 'aim') {
+    const target = ui.target;
+    if (permit({ t: 'attack', id: u.id, target: target.id })) add('Confirmer l’attaque', () => doAttack(u, target), true);
+    if (mode === 'versus') add('Annuler', () => { ui = { k: 'idle' }; refresh(); });
+  } else if (ui.k === 'attack' || ui.k === 'unload') {
+    if (mode === 'versus') add('Annuler', () => { ui = { k: 'idle' }; refresh(); });
+  } else {
+    for (const a of game.actions(u)) {
+      if (!permit({ t: 'action', id: u.id, action: a })) continue;
+      if (a === 'debarquer') {
+        for (const p of game.passengers(u).filter((p) => !p.acted)) {
+          add(`Débarquer ${UNITS[p.kind].label.toLowerCase()}`, () => {
+            ui = { k: 'unload', passenger: p };
+            progress({ t: 'action', id: u.id, action: a });
+            refresh();
+          }, true);
+        }
+      } else if (a === 'attaquer') {
+        add('Attaquer', () => { ui = { k: 'attack' }; progress({ t: 'action', id: u.id, action: a }); refresh(); }, true);
+      } else add(ACTION_LABEL[a], () => doAction(u, a), true);
+    }
+    if (mode === 'versus') {
+      if (moveOrigin && !u.acted) {
+        add('Terminer', () => { finishUnit(); select(null); });
+        add('Annuler', () => { game.undoMove(u, moveOrigin!); moveOrigin = null; persist(); refresh(); });
+      } else if (game.isReady(u) && !u.moved && game.actions(u).length) {
+        add('Terminer', () => { game.wait(u); persist(); select(null); });
+      }
+    }
+  }
   card.hidden = false;
 }
 
-function button(label: string, fn: () => void): HTMLButtonElement {
+function baseCard(card: HTMLElement): void {
+  const s = game.state;
+  const p = s.current;
+  card.innerHTML =
+    `<h2 style="--c:${PLAYER_COLOR[p]}">Base ${PLAYER_NAME[p]}</h2>` +
+    `<p>Stock : <b>${s.stock[p]}</b> minerai. ${s.produced ? 'Production faite pour ce tour.' : 'Une unité par tour.'}</p>` +
+    '<div class="prod" id="prod"></div>';
+  const prod = $('prod');
+  for (const k of Object.keys(UNITS) as UnitKind[]) {
+    const def = UNITS[k];
+    const allowed = game.canProduce(k) && permit({ t: 'produce', what: k });
+    const b = button(`${def.label} · ${def.cost}`, () => {
+      game.produce(k);
+      persist();
+      ui = { k: 'idle' };
+      refresh();
+      progress({ t: 'produce', what: k });
+    });
+    b.disabled = !allowed;
+    b.title = !game.spawnCell(k) ? (def.medium === 'eau' ? 'Pas d’eau libre à 3 cases de la base' : 'La base est occupée') : def.role;
+    prod.appendChild(b);
+  }
+  card.hidden = false;
+}
+
+function cellCard(card: HTMLElement, h: Hex): void {
+  const t = game.terrainAt(h.q, h.r)!;
+  const d = game.depositAt(h.q, h.r);
+  const base = game.baseOwner(h.q, h.r);
+  card.innerHTML =
+    `<h2>${base !== undefined ? 'Base ' + PLAYER_NAME[base] : TERRAIN_LABEL[t]}</h2>` +
+    `<p>${game.waterAt(h.q, h.r) ? 'Sous l’eau' : 'À sec'}${d ? ` · gisement : ${d.amount} minerai` : ''}</p>`;
+  card.hidden = false;
+}
+
+function button(label: string, fn: () => void, main = false): HTMLButtonElement {
   const b = document.createElement('button');
   b.textContent = label;
+  if (main) b.className = 'inv';
   b.addEventListener('click', fn);
   return b;
 }
 
-function doAction(a: Action): void {
-  if (!selected) return;
-  game.act(selected, a);
+function doAction(u: Unit, a: Action): void {
+  if (!permit({ t: 'action', id: u.id, action: a })) return;
+  game.act(u, a);
   persist();
   select(null);
+  progress({ t: 'action', id: u.id, action: a });
+}
+
+function doAttack(u: Unit, target: Unit): void {
+  if (!permit({ t: 'attack', id: u.id, target: target.id })) return;
+  game.attack(u, target);
+  persist();
+  select(null);
+  progress({ t: 'attack', id: u.id, target: target.id });
 }
 
 function endTurn(): void {
+  if (!permit({ t: 'endTurn' })) return;
   finishUnit();
   select(null);
   game.endTurn();
+  // Tutoriel : l'adversaire ne joue pas, son tour passe aussitôt.
+  if (mode === 'tutorial' && !game.state.over && game.state.current === 1) game.endTurn();
   persist();
+  refresh();
+  if (mode === 'tutorial') {
+    progress({ t: 'endTurn' });
+    if (game.state.over) {
+      step = STEPS.length;
+      renderGuide();
+    }
+  } else if (game.state.over) showEnd();
+  else showHandover();
+}
+
+// ---------------------------------------------------------------- Voile, fin de partie, menu
+
+function showHandover(): void {
+  const s = game.state;
+  const lvl = TIDE_PHASE_LABEL[game.phase()].toLowerCase();
+  veil(`${PLAYER_NAME[s.current]}, à toi`, PLAYER_COLOR[s.current], `Tour ${s.round}/${s.lastRound} · marée ${lvl} · stock ${s.stock[s.current]} minerai`, 'Jouer');
+}
+
+function showEnd(): void {
+  const s = game.state;
+  const w = s.winner;
+  const why = s.endReason === 'capture'
+    ? `La base ${PLAYER_NAME[w === 0 ? 1 : 0]} est prise.`
+    : `Les bases décollent. Score : ${PLAYER_NAME[0]} ${game.score(0)} · ${PLAYER_NAME[1]} ${game.score(1)} (minerai en stock + unités rentrées).`;
+  veil(w === null ? 'Égalité' : `Victoire ${PLAYER_NAME[w]}`, w === null ? '#fff' : PLAYER_COLOR[w], why, 'Menu');
+}
+
+let veilAction: () => void = () => {};
+function veil(title: string, color: string, text: string, btn: string, action: () => void = () => {}): void {
+  $('veil-title').textContent = title;
+  $('veil-title').style.setProperty('--c', color);
+  $('veil-text').textContent = text;
+  $('veil-btn').textContent = btn;
+  veilAction = action;
+  $('veil').hidden = false;
+}
+$('veil-btn').addEventListener('click', () => {
+  $('veil').hidden = true;
+  if (game.state.over && mode === 'versus') showMenu();
+  else veilAction();
+});
+
+function showMenu(): void {
+  const saved = savedGame();
+  const m = $('menu');
+  m.innerHTML =
+    '<div class="panel menu"><h1 class="logo">REFLUX</h1><p class="sub">Stratégie au rythme des marées</p>' +
+    (saved && !saved.state.over ? `<button class="inv" data-m="resume">Reprendre la partie <small>(tour ${saved.state.round})</small></button>` : '') +
+    '<button data-m="versus">Nouvelle partie à deux</button>' +
+    '<button data-m="tuto">Tutoriel guidé</button>' +
+    '<button data-m="rules">Règles du jeu</button></div>';
+  m.hidden = false;
+  $('veil').hidden = true;
+}
+
+$('menu').addEventListener('click', (e) => {
+  const k = (e.target as HTMLElement).closest('button')?.dataset.m;
+  if (!k) return;
+  $('menu').hidden = true;
+  if (k === 'resume') startVersus(false);
+  else if (k === 'versus') startVersus(true);
+  else if (k === 'tuto') startTutorial();
+  else if (k === 'rules') showIntro($('intro'), (practice) => (practice ? startTutorial() : showMenu()));
+});
+
+function startVersus(fresh: boolean): void {
+  mode = 'versus';
+  game = (!fresh && savedGame()) || newGame();
+  persist();
+  $('menu').hidden = true;
+  select(null);
+  renderGuide();
+  fitView();
   refresh();
   if (game.state.over) showEnd();
   else showHandover();
 }
 
-function showHandover(): void {
-  const s = game.state;
-  const lvl = TIDE_PHASE_LABEL[game.phase()].toLowerCase();
-  $('veil-title').textContent = `${PLAYER_NAME[s.current]}, à toi`;
-  $('veil-title').style.setProperty('--c', PLAYER_COLOR[s.current]);
-  $('veil-text').textContent = `Tour ${s.round}/${LAST_ROUND} · marée ${lvl} · stock ${s.stock[s.current]} minerai`;
-  $('veil-btn').textContent = 'Jouer';
-  $('veil').hidden = false;
-}
-
-function showEnd(): void {
-  const w = game.winner();
-  $('veil-title').textContent = w === null ? 'Égalité' : `Victoire ${PLAYER_NAME[w]}`;
-  $('veil-title').style.setProperty('--c', w === null ? '#fff' : PLAYER_COLOR[w]);
-  $('veil-text').textContent = `Les bases décollent. Score : ${PLAYER_NAME[0]} ${game.score(0)} · ${PLAYER_NAME[1]} ${game.score(1)} (minerai en stock + unités rentrées).`;
-  $('veil-btn').textContent = 'Nouvelle partie';
-  $('veil').hidden = false;
-}
-
-$('veil-btn').addEventListener('click', () => {
+function startTutorial(): void {
+  mode = 'tutorial';
+  game = Game.fromScenario(tutorialScenario());
+  step = 0;
+  $('menu').hidden = true;
   $('veil').hidden = true;
-  if (game.state.over) restart();
-});
-$('end').addEventListener('click', endTurn);
-$('new').addEventListener('click', () => {
-  if (confirmNew()) restart();
-});
-$('fit').addEventListener('click', () => { fitView(); requestDraw(); });
-
-let newArmed = 0;
-/** Double appui pour éviter d'effacer une partie par erreur (pas de fenêtre modale). */
-function confirmNew(): boolean {
-  const now = Date.now();
-  const btn = $('new');
-  if (now - newArmed < 2500) return true;
-  newArmed = now;
-  btn.textContent = 'Confirmer ?';
-  setTimeout(() => (btn.textContent = 'Nouvelle partie'), 2500);
-  return false;
-}
-
-function restart(): void {
-  game = newGame();
-  persist();
-  $('new').textContent = 'Nouvelle partie';
-  newArmed = 0;
   select(null);
+  renderGuide();
   fitView();
-  showHandover();
+  enterStep();
 }
+
+$('end').addEventListener('click', endTurn);
+$('menu-btn').addEventListener('click', () => { finishUnit(); showMenu(); });
+$('fit').addEventListener('click', () => { fitView(); requestDraw(); });
+$('base-btn').addEventListener('click', () => {
+  if (game.state.over || !permit({ t: 'base' })) return;
+  select(null);
+  ui = { k: 'base' };
+  refresh();
+});
 
 // ---------------------------------------------------------------- Entrées : doigt et souris
 
@@ -366,13 +664,14 @@ function zoomAt(sx: number, sy: number, factor: number): void {
   cam.y += before.y - after.y;
 }
 
-// Clavier (PC) : Entrée termine le tour, Échap désélectionne
+// Clavier (PC) : Entrée termine le tour, Échap annule
 window.addEventListener('keydown', (e) => {
+  if (!$('menu').hidden || !$('intro').hidden) return;
   if (!$('veil').hidden) {
     if (e.key === 'Enter' || e.key === ' ') $('veil-btn').click();
     return;
   }
-  if (e.key === 'Escape') {
+  if (e.key === 'Escape' && mode === 'versus') {
     finishUnit();
     select(null);
   } else if (e.key === 'Enter') endTurn();
@@ -386,11 +685,38 @@ function requestDraw(): void {
   pending = true;
   requestAnimationFrame(() => {
     pending = false;
-    renderer.draw(game, cam, { selected, reachable: moveOrigin ? new Map() : reachable() });
+    const targets = selected && (ui.k === 'attack' || ui.k === 'aim') ? game.targets(selected) : [];
+    const unload = selected && ui.k === 'unload' ? game.unloadCells(selected) : [];
+    const marks = mode === 'tutorial' ? STEPS[step]?.mark ?? [] : [];
+    renderer.draw(game, cam, { selected, reachable: reachable(), targets, aimed: ui.k === 'aim' ? ui.target : null, unload, marks });
   });
 }
 
+// ---------------------------------------------------------------- Lancement
+
+/** Aide aux tests automatisés : position à l'écran (pixels CSS) du centre d'une case. */
+(window as unknown as { refluxScreenOf: (q: number, r: number) => { x: number; y: number } }).refluxScreenOf = (q, r) => {
+  const p = hexToPixel(q, r);
+  const s = renderer.worldToScreen(cam, p.x, p.y);
+  return { x: s.x / dpr, y: s.y / dpr };
+};
+
 resize();
 refresh();
-if (game.state.over) showEnd();
-else showHandover();
+let introSeen = false;
+try {
+  introSeen = localStorage.getItem(INTRO_KEY) === '1';
+} catch {
+  /* pas de stockage */
+}
+if (forcedSeed) startVersus(true);
+else if (params.has('tuto')) startTutorial();
+else if (!introSeen) {
+  // Premier lancement : les écrans d'explication, puis la carte guidée.
+  try {
+    localStorage.setItem(INTRO_KEY, '1');
+  } catch {
+    /* pas de stockage */
+  }
+  showIntro($('intro'), (practice) => (practice ? startTutorial() : showMenu()));
+} else showMenu();
