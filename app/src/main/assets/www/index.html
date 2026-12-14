@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <title>Reflux</title>
+  <style>
+    /* Interface en noir et blanc ; la couleur est réservée à la carte (eau, camps). */
+    html, body { margin: 0; height: 100%; background: #000; color: #000; overflow: hidden; touch-action: none; font: 15px/1.35 Georgia, 'Times New Roman', serif; -webkit-user-select: none; user-select: none; }
+    canvas#scene { display: block; width: 100vw; height: 100vh; }
+    #bar { position: fixed; left: 8px; right: 8px; top: max(8px, env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; pointer-events: none; }
+    #bar > * { pointer-events: auto; }
+    .title { background: #000; color: #fff; border: 2px solid #fff; font-weight: bold; letter-spacing: .3em; padding: 4px 8px; }
+    .box { background: #fff; border: 2px solid #000; padding: 4px 9px; white-space: nowrap; }
+    #who { color: #000; font-weight: bold; border: 2px solid #000; padding: 4px 9px; }
+    .stock i { display: inline-block; width: 10px; height: 10px; border: 2px solid #000; margin: 0 3px 0 6px; vertical-align: -1px; }
+    #tide { display: flex; background: #fff; border: 2px solid #000; }
+    .tide { padding: 4px 8px; font-size: 13px; border-left: 1px solid #000; color: #000; }
+    .tide:first-child { border-left: 0; }
+    .tide.now { font-weight: bold; }
+    .tide.l0 { background: #fff; }
+    .tide.l1 { background: #c9dcf7; }
+    .tide.l2 { background: #5d93e2; color: #fff; }
+    .spacer { flex: 1; }
+    button { font: inherit; background: #fff; color: #000; border: 2px solid #000; padding: 4px 10px; min-height: 36px; min-width: 36px; cursor: pointer; }
+    button:active { background: #000; color: #fff; }
+    button.main { background: #000; color: #fff; border-color: #fff; font-weight: bold; }
+    #card { position: fixed; right: 10px; bottom: max(10px, env(safe-area-inset-bottom)); width: min(320px, 46vw); background: #fff; border: 3px solid #000; box-shadow: 6px 6px 0 #000; padding: 10px 12px; }
+    #card h2 { margin: 0 0 4px; font-size: 19px; border-left: 12px solid var(--c, #000); padding-left: 8px; }
+    #card p { margin: 4px 0; font-size: 14px; }
+    #card .role { font-style: italic; }
+    .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    #veil { position: fixed; inset: 0; background: rgba(0,0,0,.82); display: flex; align-items: center; justify-content: center; }
+    #veil[hidden], #card[hidden] { display: none; }
+    #veil .panel { background: #000; color: #fff; border: 3px solid #fff; padding: 22px 28px; text-align: center; max-width: 80vw; }
+    #veil-title { margin: 0 0 8px; font-size: 30px; letter-spacing: .05em; border-bottom: 8px solid var(--c, #fff); padding-bottom: 6px; }
+    #veil p { margin: 0 0 16px; }
+    #veil button { font-size: 18px; padding: 8px 26px; }
+    @media (max-width: 720px) { .title { display: none; } body { font-size: 13px; } .tide { padding: 3px 5px; font-size: 12px; } }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div id="bar">
+    <span class="title">REFLUX</span>
+    <span class="box" id="round">Tour 1/20</span>
+    <span id="who">Vermillon</span>
+    <span class="box stock" title="Minerai en stock"><i style="background:#d8432a"></i><b id="stock0">0</b><i style="background:#e3a21a"></i><b id="stock1">0</b></span>
+    <span id="tide" title="Marée : maintenant, puis les deux tours suivants"></span>
+    <span class="spacer"></span>
+    <button id="fit" title="Recadrer la carte">⤢</button>
+    <button id="new">Nouvelle partie</button>
+    <button id="end" class="main">Fin de tour</button>
+  </div>
+  <div id="card" hidden></div>
+  <div id="veil" hidden>
+    <div class="panel">
+      <h1 id="veil-title"></h1>
+      <p id="veil-text"></p>
+      <button id="veil-btn">Jouer</button>
+    </div>
+  </div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

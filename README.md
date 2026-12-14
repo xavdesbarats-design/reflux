@@ -1,0 +1,40 @@
+# Reflux
+
+Stratégie tour par tour sur tuiles hexagonales, sur une planète à marées : on extrait du minerai, on le rapatrie avant le décollage au tour 20, et la mer redessine le plateau à chaque tour.
+Jeu original inspiré des mécaniques de Full Metal Planet (collecte, terrain qui change) et d'Advance Wars (règles lisibles, combat sans hasard). La conception est tenue dans le document « Cadrage — jeu de stratégie hexagonal » du projet claude.ai.
+
+Même stack que KaijuX : TypeScript pur sans dépendance d'exécution, rendu canvas, coque Android WebView, APK compilé par GitHub Actions.
+
+## Structure
+
+| Dossier | Contenu |
+|---|---|
+| `web/src/engine/` | Moteur pur et déterministe : géométrie hexagonale (`hex.ts`), règles et chiffres (`rules.ts`), état et ordres d'une partie (`game.ts`), aléatoire (`rng.ts`) |
+| `web/src/world/` | Génération de carte symétrique à partir d'une graine |
+| `web/src/ui/render.ts` | Rendu encré : cases, marée, bases, gisements, unités |
+| `web/src/main.ts` | Caméra (glisser, pincer, molette), entrées, interface, sauvegarde |
+| `app/src/main/assets/www/` | La web-app servie au navigateur et embarquée dans l'APK (`js/` est produit par la compilation) |
+| `app/` | Coque Android (WebView, plein écran paysage) |
+
+## Jouer sur PC ou tablette
+
+```
+npm install && npm run build
+cd app/src/main/assets/www && python3 -m http.server 8000
+```
+Puis ouvrir http://localhost:8000. Paramètre `?seed=texte` : force une carte donnée (sans sauvegarde).
+Sur iPad : ouvrir la page dans Safari puis « Sur l'écran d'accueil ».
+
+## Récupérer l'APK
+
+1. Chaque envoi sur `main` lance la compilation : onglet **Actions** › « Build APK » (environ 4 min).
+2. L'APK est publié sur la branche **`builds`** (`Reflux.apk`) et en artefact `reflux-apk`.
+3. Sur le téléphone : télécharger `Reflux.apk`, l'ouvrir, autoriser « Installer des applis inconnues ».
+
+## Règles du jalon 1
+
+- Deux joueurs sur le même appareil, 20 tours. Chaque unité se déplace une fois puis agit une fois.
+- Marée sur 4 tours : basse, montante, haute, descendante. Les récifs sont à sec à marée basse seulement, les marais sont noyés à marée haute. Les cases en pointillé changent au tour suivant.
+- Une unité terrestre recouverte est noyée, un navire à sec est échoué : immobilisés jusqu'au changement de marée.
+- La foreuse extrait le minerai d'un gisement (1 par action, 2 au plus) et le dépose à sa base ou le charge dans une barge adjacente.
+- Fin de partie : score = minerai en stock + 1 par unité à 2 cases ou moins de sa base.

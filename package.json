@@ -1,0 +1,13 @@
+{
+  "name": "reflux",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reflux — stratégie tour par tour sur tuiles hexagonales, planète à marées",
+  "scripts": {
+    "build": "tsc -p web/tsconfig.json",
+    "watch": "tsc -p web/tsconfig.json --watch"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}

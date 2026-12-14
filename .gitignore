@@ -1,0 +1,8 @@
+build/
+.gradle/
+local.properties
+*.iml
+.idea/
+node_modules/
+# JavaScript compilé depuis web/src (produit par `npm run build` ou par la CI)
+app/src/main/assets/www/js/
