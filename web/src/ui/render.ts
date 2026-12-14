@@ -288,8 +288,13 @@ function drawUnit(ctx: CanvasRenderingContext2D, u: Unit, x: number, y: number, 
   const sprite = image(`units/${u.kind}_${u.owner}.png`);
   if (sprite) {
     // Les images regardent vers la droite ; l'ocre regarde vers la gauche.
+    // Ombre douce au sol, puis le véhicule à la taille de la case.
+    ctx.beginPath();
+    ctx.ellipse(0.04, 0.3, 0.68, 0.24, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0,0,0,.28)';
+    ctx.fill();
     if (u.owner === 1) ctx.scale(-1, 1);
-    ctx.drawImage(sprite, -0.72, -0.72, 1.44, 1.44);
+    ctx.drawImage(sprite, -0.84, -0.84, 1.68, 1.68);
     ctx.restore();
     drawUnitBadges(ctx, u, x, y, stranded, passengers);
     return;

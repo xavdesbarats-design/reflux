@@ -1,0 +1,40 @@
+{
+  "style": "Game art asset for a cheerful turn-based tactics game, seen from directly above (top-down orthographic view). Bright anime style: clean bold dark-navy outlines, flat cel shading with a single soft highlight, saturated cheerful colors, simple readable shapes, no text, no letters, no frame, no border, no drop shadow outside the subject.",
+  "tile_rule": "A seamless square ground texture that fills the whole image edge to edge, perfectly top-down, evenly lit, no perspective, no horizon, no objects cut by the image border, details small and spread evenly so the square can be cropped into a hexagon.",
+  "sprite_rule": "A single object centered on a perfectly flat pure green (#00FF00) background, the object fills about 80% of the image, facing right, no shadow on the background, nothing else in the image.",
+  "assets": [
+    { "out": "tiles/plaine_1.png", "type": "tile", "prompt": "Lush bright green meadow (#7fd052) with small darker grass tufts scattered evenly." },
+    { "out": "tiles/plaine_2.png", "type": "tile", "prompt": "Lush bright green meadow (#86d457) dotted with tiny yellow and white flowers." },
+    { "out": "tiles/plaine_3.png", "type": "tile", "prompt": "Lush bright green meadow (#76c84a) with two or three small round bushes and a few pebbles." },
+    { "out": "tiles/marais_1.png", "type": "tile", "prompt": "Swamp ground: muted green grass (#6aa76a) with two small teal water pools and a few cattail reeds." },
+    { "out": "tiles/marais_2.png", "type": "tile", "prompt": "Swamp ground: muted green grass (#73ad6c) with one wide teal puddle in the middle and reeds around it." },
+    { "out": "tiles/marais_3.png", "type": "tile", "prompt": "Swamp ground: muted green mossy grass (#64a166) with three small teal puddles and lily pads." },
+    { "out": "tiles/recif_1.png", "type": "tile", "prompt": "Dry tidal reef at low tide: warm golden sand (#f2d690) with gentle sand ripples, a few grey rocks and small pink corals." },
+    { "out": "tiles/recif_2.png", "type": "tile", "prompt": "Dry tidal reef at low tide: pale golden sand (#f5dc9c) with scattered small rocks, seashells and a starfish." },
+    { "out": "tiles/recif_3.png", "type": "tile", "prompt": "Dry tidal reef at low tide: golden sand (#eed08a) with pink coral clusters and a couple of rock pools." },
+    { "out": "tiles/crete_1.png", "type": "tile", "prompt": "Rocky ridge: tan ground (#c89a63) with two small mountain peaks with lit faces and dark faces." },
+    { "out": "tiles/crete_2.png", "type": "tile", "prompt": "Rocky ridge: tan ground (#c2925a) with one large mountain peak topped with a little snow." },
+    { "out": "tiles/crete_3.png", "type": "tile", "prompt": "Rocky ridge: tan ground (#cfa36d) with three small rocky peaks in a row and loose boulders." },
+    { "out": "tiles/mer_1.png", "type": "tile", "prompt": "Deep open sea (#2f86d6) with a few stylized light-blue wave strokes." },
+    { "out": "tiles/mer_2.png", "type": "tile", "prompt": "Deep open sea (#2b80d0) with soft darker swirls and a couple of white foam crests." },
+    { "out": "tiles/mer_3.png", "type": "tile", "prompt": "Deep open sea (#3390dd) with gentle diagonal wave lines and sparkles." },
+    { "out": "tiles/hautfond_1.png", "type": "tile", "prompt": "Shallow flooded water (#4cc0e0), sandy bottom faintly visible, a few white wave strokes." },
+    { "out": "tiles/hautfond_2.png", "type": "tile", "prompt": "Shallow flooded water (#52c6e4) over a submerged reef, faint rocks visible under the surface." },
+    { "out": "tiles/hautfond_3.png", "type": "tile", "prompt": "Shallow flooded water (#47b9db) over submerged grass and reeds tips sticking out, light ripples." },
+    { "out": "units/foreuse_0.png", "type": "unit", "prompt": "A small tracked mining drill vehicle painted vermilion red, with a big conical drill at the front pointing right, an ore hopper on its back." },
+    { "out": "units/rodeur_0.png", "type": "unit", "prompt": "A compact light tank painted vermilion red, rounded turret with a short cannon pointing right, chunky tracks." },
+    { "out": "units/mortier_0.png", "type": "unit", "prompt": "A small tracked artillery vehicle painted vermilion red, with a long thick mortar barrel on a round platform pointing right." },
+    { "out": "units/barge_0.png", "type": "unit", "prompt": "A wide flat cargo barge boat painted vermilion red, open cargo deck with crates, bow pointing right." },
+    { "out": "units/vedette_0.png", "type": "unit", "prompt": "A fast slim patrol boat painted vermilion red, small gun turret on the deck, bow pointing right." },
+    { "out": "base_0.png", "type": "sprite", "prompt": "A hexagonal launch base platform seen from above: dark metal hexagon with vermilion red markings, a round landing pad in the center, small antennas at the corners." },
+    { "out": "gisement.png", "type": "sprite", "prompt": "A cluster of glowing purple ore crystals sprouting from a few rocks." }
+  ],
+  "recolor": [
+    { "from": "units/foreuse_0.png", "out": "units/foreuse_1.png" },
+    { "from": "units/rodeur_0.png", "out": "units/rodeur_1.png" },
+    { "from": "units/mortier_0.png", "out": "units/mortier_1.png" },
+    { "from": "units/barge_0.png", "out": "units/barge_1.png" },
+    { "from": "units/vedette_0.png", "out": "units/vedette_1.png" },
+    { "from": "base_0.png", "out": "base_1.png" }
+  ]
+}

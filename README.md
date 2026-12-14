@@ -43,3 +43,11 @@ Sur iPad : ouvrir la page dans Safari puis « Sur l'écran d'accueil ».
 - Combat sans hasard : dégâts = table attaquant × cible × PV de l'attaquant ÷ 10 × (1 − abri du terrain), riposte au contact, aperçu avant de confirmer. Le mortier tire à 2–3 cases (+1 sur une crête) sans bouger, et ne riposte pas.
 - La base rapporte 1 minerai par tour et produit une unité par tour (les navires sont mis à l'eau à 3 cases au plus).
 - Victoire immédiate en terminant son tour avec une unité de combat terrestre sur la base adverse ; sinon, au tour 20, score = minerai en stock + 1 par unité à 2 cases ou moins de sa base.
+
+## Visuels (ChatGPT)
+
+Les images de `app/src/main/assets/www/img/` sont générées avec ChatGPT, style anime simple et coloré, vue de dessus :
+- `tiles/<terrain>_1..3.png` : 3 variantes par terrain (plaine, marais, récif, crête, mer, haut-fond = terrain noyé par la marée), découpées en hexagone aux coins arrondis par le rendu ;
+- `units/<unité>_0.png` (vermillon) et `_1.png` (ocre, dérivée par rotation de teinte), `base_0/1.png`, `gisement.png`.
+
+Prompts : `tools/art/assets.json`. Les images faites dans ChatGPT et téléchargées sous les noms `reflux_<terrain>_a|b|c.png`, `reflux_unit_<unité>.png`, `reflux_base.png`, `reflux_gisement.png` s'intègrent avec `python3 tools/art/ingest.py <dossier>` (recadrage, détourage du fond vert, version ocre). `tools/art/generate.py` fait la même chose par l'API OpenAI si une clé `OPENAI_API_KEY` est disponible. Sans image, le jeu dessine une version de repli.

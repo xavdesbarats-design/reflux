@@ -1,6 +1,6 @@
 {
   "name": "reflux",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Reflux — stratégie tour par tour sur tuiles hexagonales, planète à marées",
   "scripts": {
