@@ -45,7 +45,7 @@ export const STEPS: Step[] = [
   { text: 'Sélectionne ta foreuse.', mark: [{ q: -2, r: -2 }], expect: { kind: 'select', unit: FOREUSE } },
   { text: 'Ramène-la contre ta base.', mark: [{ q: -3, r: -1 }], expect: { kind: 'move', unit: FOREUSE, to: { q: -3, r: -1 } } },
   { text: 'Touche « Déposer à la base » : ton stock augmente, en haut de l’écran.', expect: { kind: 'action', unit: FOREUSE, action: 'deposer' } },
-  { text: 'Sélectionne la barge qui porte ton rôdeur (carré vermillon sous elle).', mark: [{ q: -1, r: 0 }], expect: { kind: 'select', unit: BARGE } },
+  { text: 'Sélectionne la barge qui porte ton rôdeur (on le voit sur le pont).', mark: [{ q: -1, r: 0 }], expect: { kind: 'select', unit: BARGE } },
   { text: 'Traverse le chenal : place la barge contre la rive ennemie.', mark: [{ q: 1, r: 1 }], expect: { kind: 'move', unit: BARGE, to: { q: 1, r: 1 } } },
   { text: 'Touche « Débarquer ».', expect: { kind: 'action', unit: BARGE, action: 'debarquer' } },
   { text: 'Pose le rôdeur sur la plaine marquée, au contact de la foreuse ocre.', mark: [{ q: 2, r: 1 }], expect: { kind: 'unload', to: { q: 2, r: 1 } } },

@@ -1,16 +1,31 @@
-import { UNITS, UnitKind } from '../engine/rules.js';
+import { Terrain, UNITS, UnitKind } from '../engine/rules.js';
+import { Scene3D } from '../gl/scene3d.js';
 import { PLAYER_COLOR, drawBaseIcon, drawDepositIcon, drawTile, drawUnitIcon } from './render.js';
+import { drawVignette } from './vignette.js';
 
 /**
  * Écrans d'explication avant la première partie : le but, la marée,
  * les unités, le déroulé d'un tour, la victoire. Chaque écran a sa vignette encrée.
  */
 
+/** Une case de vignette : son terrain et ce qui s'y trouve. */
+export interface VignetteTile {
+  x: number;
+  t: Terrain;
+  water?: boolean;
+  seed: number;
+  unit?: [UnitKind, 0 | 1];
+  base?: 0 | 1;
+  deposit?: number;
+}
+
 interface Slide {
   title: string;
   text: string;
-  /** Vignette : dessin en unités « rayon d'hexagone », centrée sur (0, 0). */
-  draw: (ctx: CanvasRenderingContext2D) => void;
+  /** Cases alignées, en unités « rayon d'hexagone », centrées sur (0, 0). */
+  tiles: VignetteTile[];
+  /** Annotations par-dessus : légendes, flèches. */
+  note?: (ctx: CanvasRenderingContext2D) => void;
   /** Largeur et hauteur de la vignette, en rayons d'hexagone. */
   w: number;
   h: number;
@@ -22,46 +37,44 @@ const SLIDES: Slide[] = [
   {
     title: 'Ruée sur une planète à marées',
     text: 'Deux équipes de prospection, vermillon et ocre, se disputent les gisements de minerai. Vous avez 20 tours pour en extraire le plus possible et le rapporter à votre base avant qu’elle ne décolle.',
-    w: 9, h: 3,
-    draw(ctx) {
-      drawTile(ctx, 'plaine', false, -3 * S3 / 2 - 0.4, 0, 3);
-      drawBaseIcon(ctx, 0, -3 * S3 / 2 - 0.4, 0);
-      drawTile(ctx, 'plaine', false, -S3 / 2, 0, 5);
-      drawUnitIcon(ctx, 'foreuse', 0, -S3 / 2, 0);
-      drawTile(ctx, 'plaine', false, S3 / 2, 0, 7);
-      drawDepositIcon(ctx, S3 / 2, 0, 4);
-      drawTile(ctx, 'mer', true, 3 * S3 / 2 + 0.4, 0, 9);
-    },
+    w: 9, h: 3.4,
+    tiles: [
+      { x: -3 * S3 / 2 - 0.4, t: 'plaine', seed: 3, base: 0 },
+      { x: -S3 / 2, t: 'plaine', seed: 5, unit: ['foreuse', 0] },
+      { x: S3 / 2, t: 'plaine', seed: 7, deposit: 4 },
+      { x: 3 * S3 / 2 + 0.4, t: 'mer', water: true, seed: 9 },
+    ],
   },
   {
     title: 'La marée redessine la carte',
     text: 'La marée suit un cycle de 4 tours : basse, montante, haute, descendante. La mer ne bouge jamais ; les récifs ne sont à sec qu’à marée basse ; les marais sont noyés à marée haute. Les cases en pointillé changent au tour suivant.',
-    w: 9, h: 3,
-    draw(ctx) {
-      const xs = [-3 * S3 / 2 - 0.3, -S3 / 2 - 0.1, S3 / 2 + 0.1, 3 * S3 / 2 + 0.3];
-      drawTile(ctx, 'recif', false, xs[0], 0, 2);
-      drawTile(ctx, 'recif', true, xs[1], 0, 4);
-      drawTile(ctx, 'marais', false, xs[2], 0, 6);
-      drawTile(ctx, 'marais', true, xs[3], 0, 8);
-      label(ctx, 'récif à sec', xs[0], 1.4);
-      label(ctx, 'récif noyé', xs[1], 1.4);
-      label(ctx, 'marais à sec', xs[2], 1.4);
-      label(ctx, 'marais noyé', xs[3], 1.4);
+    w: 9, h: 3.4,
+    tiles: [
+      { x: -3 * S3 / 2 - 0.3, t: 'recif', seed: 2 },
+      { x: -S3 / 2 - 0.1, t: 'recif', water: true, seed: 2 },
+      { x: S3 / 2 + 0.1, t: 'marais', seed: 6 },
+      { x: 3 * S3 / 2 + 0.3, t: 'marais', water: true, seed: 6 },
+    ],
+    note(ctx) {
+      label(ctx, 'récif à sec', -3 * S3 / 2 - 0.3, 1.5);
+      label(ctx, 'récif noyé', -S3 / 2 - 0.1, 1.5);
+      label(ctx, 'marais à sec', S3 / 2 + 0.1, 1.5);
+      label(ctx, 'marais noyé', 3 * S3 / 2 + 0.3, 1.5);
     },
   },
   {
     title: 'Pris par la mer',
     text: 'Une unité terrestre recouverte par la marée est noyée ; un navire posé à sec est échoué. Rien n’est détruit, mais l’unité reste bloquée sans riposter jusqu’à ce que la marée la libère. Anticipez !',
-    w: 6, h: 3,
-    draw(ctx) {
-      drawTile(ctx, 'marais', true, -S3 / 2 - 0.3, 0, 4);
-      drawUnitIcon(ctx, 'rodeur', 0, -S3 / 2 - 0.3, 0);
+    w: 6, h: 3.4,
+    tiles: [
+      { x: -S3 / 2 - 0.3, t: 'marais', water: true, seed: 4, unit: ['rodeur', 0] },
+      { x: S3 / 2 + 0.3, t: 'recif', seed: 6, unit: ['barge', 1] },
+    ],
+    note(ctx) {
       strike(ctx, -S3 / 2 - 0.3, 0);
-      drawTile(ctx, 'recif', false, S3 / 2 + 0.3, 0, 6);
-      drawUnitIcon(ctx, 'barge', 1, S3 / 2 + 0.3, 0);
       strike(ctx, S3 / 2 + 0.3, 0);
-      label(ctx, 'noyée', -S3 / 2 - 0.3, 1.4);
-      label(ctx, 'échouée', S3 / 2 + 0.3, 1.4);
+      label(ctx, 'noyée', -S3 / 2 - 0.3, 1.5);
+      label(ctx, 'échouée', S3 / 2 + 0.3, 1.5);
     },
   },
   {
@@ -69,38 +82,31 @@ const SLIDES: Slide[] = [
     text: (['foreuse', 'rodeur', 'mortier', 'barge', 'vedette'] as UnitKind[])
       .map((k) => `<b>${UNITS[k].label}</b> (${UNITS[k].cost} minerais) : ${UNITS[k].role}`)
       .join('<br>'),
-    w: 11, h: 2.6,
-    draw(ctx) {
-      (['foreuse', 'rodeur', 'mortier', 'barge', 'vedette'] as UnitKind[]).forEach((k, i) => {
-        const x = (i - 2) * 2.1;
-        drawTile(ctx, UNITS[k].medium === 'eau' ? 'mer' : 'plaine', UNITS[k].medium === 'eau', x, 0, i + 1);
-        drawUnitIcon(ctx, k, 0, x, 0);
-      });
-    },
+    w: 11, h: 2.8,
+    tiles: (['foreuse', 'rodeur', 'mortier', 'barge', 'vedette'] as UnitKind[]).map((k, i): VignetteTile => {
+      const sea = UNITS[k].medium === 'eau';
+      return { x: (i - 2) * 2.1, t: sea ? 'mer' : 'plaine', water: sea, seed: i + 1, unit: [k, 0] };
+    }),
   },
   {
     title: 'Un tour de jeu',
     text: 'Chaque unité se déplace une fois, puis agit une fois : extraire, déposer, attaquer, embarquer ou débarquer. Votre base rapporte 1 minerai par tour et produit au plus une unité par tour. Le minerai sert à produire… ou à marquer des points.',
-    w: 6, h: 3,
-    draw(ctx) {
-      drawTile(ctx, 'plaine', false, -S3 / 2 - 0.3, 0, 2);
-      drawUnitIcon(ctx, 'foreuse', 0, -S3 / 2 - 0.3, 0);
-      drawTile(ctx, 'plaine', false, S3 / 2 + 0.3, 0, 3);
-      drawDepositIcon(ctx, S3 / 2 + 0.3, 0, 3);
-      arrow(ctx, -0.5, 0, 0.5, 0);
-    },
+    w: 6, h: 3.4,
+    tiles: [
+      { x: -S3 / 2 - 0.3, t: 'plaine', seed: 2, unit: ['foreuse', 0] },
+      { x: S3 / 2 + 0.3, t: 'plaine', seed: 3, deposit: 3 },
+    ],
+    note: (ctx) => arrow(ctx, -0.35, 0, 0.5, 0),
   },
   {
     title: 'Deux façons de gagner',
     text: 'Au tour 20, les bases décollent : le score vaut le minerai en stock plus 1 point par unité à 2 cases ou moins de sa base. Ou bien, victoire immédiate : terminez votre tour avec une unité de combat sur la base adverse. Le combat n’a aucun hasard : les dégâts sont annoncés avant de confirmer.',
-    w: 6, h: 3,
-    draw(ctx) {
-      drawTile(ctx, 'plaine', false, -S3 / 2 - 0.3, 0, 2);
-      drawUnitIcon(ctx, 'rodeur', 0, -S3 / 2 - 0.3, 0);
-      drawTile(ctx, 'plaine', false, S3 / 2 + 0.3, 0, 3);
-      drawBaseIcon(ctx, 1, S3 / 2 + 0.3, 0);
-      arrow(ctx, -0.5, 0, 0.5, 0);
-    },
+    w: 6, h: 3.4,
+    tiles: [
+      { x: -S3 / 2 - 0.3, t: 'plaine', seed: 2, unit: ['rodeur', 0] },
+      { x: S3 / 2 + 0.3, t: 'plaine', seed: 3, base: 1 },
+    ],
+    note: (ctx) => arrow(ctx, -0.35, 0, 0.5, 0),
   },
 ];
 
@@ -137,8 +143,18 @@ function arrow(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number
   ctx.fill();
 }
 
+/** Vignette sans WebGL : les cases du rendu 2D. */
+function draw2D(ctx: CanvasRenderingContext2D, tiles: VignetteTile[]): void {
+  for (const c of tiles) {
+    drawTile(ctx, c.t, c.water ?? false, c.x, 0, c.seed);
+    if (c.base !== undefined) drawBaseIcon(ctx, c.base, c.x, 0);
+    if (c.deposit) drawDepositIcon(ctx, c.x, 0, c.deposit);
+    if (c.unit) drawUnitIcon(ctx, c.unit[0], c.unit[1], c.x, 0);
+  }
+}
+
 /** Affiche les écrans ; `onDone(true)` si le joueur choisit d'enchaîner sur la carte guidée. */
-export function showIntro(root: HTMLElement, onDone: (practice: boolean) => void): void {
+export function showIntro(root: HTMLElement, onDone: (practice: boolean) => void, scene: Scene3D | null): void {
   let i = 0;
   root.hidden = false;
   const render = () => {
@@ -165,7 +181,9 @@ export function showIntro(root: HTMLElement, onDone: (practice: boolean) => void
     const ctx = cv.getContext('2d')!;
     ctx.setTransform(scale * dpr, 0, 0, scale * dpr, cv.width / 2, cv.height / 2);
     ctx.lineJoin = ctx.lineCap = 'round';
-    s.draw(ctx);
+    if (scene) drawVignette(scene, ctx, s.tiles, s.h);
+    else draw2D(ctx, s.tiles);
+    s.note?.(ctx);
   };
   root.onclick = (e) => {
     const k = (e.target as HTMLElement).dataset?.k;
