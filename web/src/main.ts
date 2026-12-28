@@ -3,20 +3,24 @@ import { Action, Game, GameState, Unit } from './engine/game.js';
 import { Hex, hexToPixel, key, pixelToHex } from './engine/hex.js';
 import { MAX_HP, TERRAIN_LABEL, TIDE_PHASE_LABEL, UNITS, UnitKind } from './engine/rules.js';
 import { seedFromString } from './engine/rng.js';
+import { Scene3D } from './gl/scene3d.js';
 import { onAssetLoaded } from './ui/assets.js';
 import { showIntro } from './ui/intro.js';
-import { Camera, PLAYER_COLOR, PLAYER_NAME, Renderer } from './ui/render.js';
+import { Camera, Overlay, PLAYER_COLOR, PLAYER_NAME, Renderer } from './ui/render.js';
+import { Stage } from './ui/stage.js';
 import { OUTRO, STEPS } from './ui/tutorial.js';
 import { tutorialScenario } from './world/tutorial.js';
 
 /**
  * Reflux — interface : menu, partie contre l'IA, partie à deux sur le même appareil, tutoriel guidé.
  * Ce module gère la sauvegarde, la caméra, les entrées (doigt et souris) et les panneaux.
+ * L'image vient de la scène 3D (`ui/stage.ts`), ou du rendu 2D si WebGL 2 manque (`?2d` pour le forcer).
  */
 
 /** Une sauvegarde par mode : partie à deux, partie contre l'IA. */
 const SAVE_KEYS = { versus: 'reflux.partie.v1', solo: 'reflux.solo.v1' };
 const INTRO_KEY = 'reflux.intro.vue';
+const CAMERA_KEY = 'reflux.camera';
 const params = new URLSearchParams(location.search);
 const forcedSeed = params.get('seed');
 
@@ -57,9 +61,15 @@ function persist(): void {
 // ---------------------------------------------------------------- Canvas et caméra
 
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
-const renderer = new Renderer(canvas.getContext('2d')!);
+/** Calque 2D : pastilles et effets par-dessus la 3D, ou toute la carte en rendu 2D. */
+const layer = document.getElementById('layer') as HTMLCanvasElement;
+const renderer = new Renderer(layer.getContext('2d')!);
 const cam: Camera = { x: 0, y: 0, scale: 40 };
+const scene = params.has('2d') ? null : Scene3D.create(canvas);
+const stage = scene && new Stage(scene, layer.getContext('2d')!, cam);
 let dpr = 1;
+/** Finesse du rendu 3D, abaissée si l'appareil peine à tenir la cadence. */
+let quality = 1;
 const $ = (id: string) => document.getElementById(id)!;
 
 function mapBounds(): { minX: number; maxX: number; minY: number; maxY: number } {
@@ -85,12 +95,17 @@ function insets(): { top: number; bottom: number } {
 function fitScale(): number {
   const b = mapBounds();
   const { top, bottom } = insets();
+  if (stage) return stage.fit(b, top, bottom).scale;
   return Math.min(canvas.width / (b.maxX - b.minX), (canvas.height - top - bottom) / (b.maxY - b.minY));
 }
 
 function fitView(): void {
   const b = mapBounds();
   const { top, bottom } = insets();
+  if (stage) {
+    Object.assign(cam, stage.fit(b, top, bottom));
+    return;
+  }
   cam.scale = fitScale();
   cam.x = (b.minX + b.maxX) / 2;
   cam.y = (b.minY + b.maxY) / 2 - (top - bottom) / 2 / cam.scale;
@@ -104,10 +119,17 @@ function clampCamera(): void {
   cam.y = Math.max(b.minY, Math.min(b.maxY, cam.y));
 }
 
+/** Point de la carte sous un pixel de l'écran. */
+function toWorld(sx: number, sy: number): { x: number; y: number } {
+  return stage ? stage.pick(sx, sy) : renderer.screenToWorld(cam, sx, sy);
+}
+
 function resize(): void {
   dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.round(window.innerWidth * dpr);
-  canvas.height = Math.round(window.innerHeight * dpr);
+  // Au-delà de 2 pixels par point, la 3D coûte cher sans gain visible.
+  if (stage) dpr = Math.min(dpr, 2) * quality;
+  canvas.width = layer.width = Math.round(window.innerWidth * dpr);
+  canvas.height = layer.height = Math.round(window.innerHeight * dpr);
   fitView();
   requestDraw();
 }
@@ -245,9 +267,11 @@ let aiPlaying = false;
 const humanTurn = () => !(mode === 'solo' && game.state.current === 1);
 
 function onTap(sx: number, sy: number): void {
+  // Pendant une animation, toucher l'écran l'accélère.
+  if (stage?.tap()) return;
   if (game.state.over || aiPlaying || !humanTurn()) return;
-  const w = renderer.screenToWorld(cam, sx * dpr, sy * dpr);
-  const h = pixelToHex(w.x, w.y);
+  const w = toWorld(sx * dpr, sy * dpr);
+  const h = stage ? stage.pickHex(sx * dpr, sy * dpr) : pixelToHex(w.x, w.y);
   if (!game.terrainAt(h.q, h.r)) {
     if (mode !== 'tutorial') select(null);
     return;
@@ -356,7 +380,15 @@ function refresh(): void {
     .join('');
   ($('end') as HTMLButtonElement).disabled = (mode === 'tutorial' && !permit({ t: 'endTurn' })) || aiPlaying || !humanTurn();
   renderCard();
+  stage?.touch();
   requestDraw();
+}
+
+/** Laisse finir les animations avant d'agir. */
+function afterScene(fn: () => void): void {
+  if (!stage) return fn();
+  const played = game;
+  stage.whenIdle(() => game === played && fn());
 }
 
 function renderCard(): void {
@@ -500,9 +532,9 @@ function endTurn(): void {
       step = STEPS.length;
       renderGuide();
     }
-  } else if (game.state.over) showEnd();
+  } else if (game.state.over) afterScene(showEnd);
   else if (mode === 'solo') runAi();
-  else showHandover();
+  else afterScene(showHandover);
 }
 
 /** Tour de l'IA, ordre par ordre, avec une pause pour qu'on suive ses mouvements. */
@@ -513,6 +545,25 @@ function runAi(): void {
   refresh();
   const it = aiTurn(game);
   const played = game;
+  const finish = () => {
+    aiPlaying = false;
+    persist();
+    refresh();
+    if (game.state.over) showEnd();
+    else toast(`À toi · tour ${game.state.round}/${game.state.lastRound} · marée ${TIDE_PHASE_LABEL[game.phase()].toLowerCase()}`);
+  };
+  if (stage) {
+    // La scène réclame l'ordre suivant quand elle a fini de jouer le précédent.
+    stage.next = () => {
+      if (it.next().done) {
+        stage.next = null;
+        game.endTurn();
+        afterScene(finish);
+      }
+      refresh();
+    };
+    return;
+  }
   const tick = () => {
     if (game !== played || mode !== 'solo') {
       aiPlaying = false;
@@ -525,11 +576,7 @@ function runAi(): void {
       return;
     }
     game.endTurn();
-    aiPlaying = false;
-    persist();
-    refresh();
-    if (game.state.over) showEnd();
-    else toast(`À toi · tour ${game.state.round}/${game.state.lastRound} · marée ${TIDE_PHASE_LABEL[game.phase()].toLowerCase()}`);
+    finish();
   };
   setTimeout(tick, 450);
 }
@@ -587,7 +634,9 @@ function showMenu(): void {
     '<button data-m="solo">Nouvelle partie contre l’IA</button>' +
     '<button data-m="versus">Nouvelle partie à deux</button>' +
     '<button data-m="tuto">Tutoriel guidé</button>' +
-    '<button data-m="rules">Règles du jeu</button></div>';
+    '<button data-m="rules">Règles du jeu</button>' +
+    (stage ? `<button data-m="camera">Caméra d’action : ${stage.cinematic ? 'oui' : 'non'}</button>` : '') +
+    '</div>';
   m.hidden = false;
   $('veil').hidden = true;
 }
@@ -595,19 +644,29 @@ function showMenu(): void {
 $('menu').addEventListener('click', (e) => {
   const k = (e.target as HTMLElement).closest('button')?.dataset.m;
   if (!k) return;
+  if (k === 'camera') {
+    stage!.cinematic = !stage!.cinematic;
+    try {
+      localStorage.setItem(CAMERA_KEY, stage!.cinematic ? '1' : '0');
+    } catch {
+      /* pas de stockage */
+    }
+    return showMenu();
+  }
   $('menu').hidden = true;
   if (k === 'resume') startMatch('versus', false);
   else if (k === 'versus') startMatch('versus', true);
   else if (k === 'resume-solo') startMatch('solo', false);
   else if (k === 'solo') startMatch('solo', true);
   else if (k === 'tuto') startTutorial();
-  else if (k === 'rules') showIntro($('intro'), (practice) => (practice ? startTutorial() : showMenu()));
+  else if (k === 'rules') showIntro($('intro'), (practice) => (practice ? startTutorial() : showMenu()), scene);
 });
 
 function startMatch(m: Match, fresh: boolean): void {
   mode = m;
   game = (!fresh && savedGame(m)) || newGame();
   aiPlaying = false;
+  stage?.load(game);
   persist();
   $('menu').hidden = true;
   select(null);
@@ -623,6 +682,7 @@ function startMatch(m: Match, fresh: boolean): void {
 function startTutorial(): void {
   mode = 'tutorial';
   game = Game.fromScenario(tutorialScenario());
+  stage?.load(game);
   step = 0;
   $('menu').hidden = true;
   $('veil').hidden = true;
@@ -664,8 +724,11 @@ canvas.addEventListener('pointermove', (e) => {
   if (pointers.size === 1) {
     if (Math.hypot(cur.x - gesture.startX, cur.y - gesture.startY) > 8) gesture.moved = true;
     if (gesture.moved) {
-      cam.x -= ((cur.x - prev.x) * dpr) / cam.scale;
-      cam.y -= ((cur.y - prev.y) * dpr) / cam.scale;
+      // Le point saisi reste sous le doigt
+      const a = toWorld(prev.x * dpr, prev.y * dpr);
+      const b = toWorld(cur.x * dpr, cur.y * dpr);
+      cam.x += a.x - b.x;
+      cam.y += a.y - b.y;
     }
     pointers.set(e.pointerId, cur);
   } else {
@@ -713,10 +776,10 @@ function pinchDistance(): number {
 
 /** Zoom en gardant fixe le point du monde sous (sx, sy). */
 function zoomAt(sx: number, sy: number, factor: number): void {
-  const before = renderer.screenToWorld(cam, sx * dpr, sy * dpr);
+  const before = toWorld(sx * dpr, sy * dpr);
   const min = fitScale() * 0.9;
   cam.scale = Math.max(min, Math.min(min * 5, cam.scale * factor));
-  const after = renderer.screenToWorld(cam, sx * dpr, sy * dpr);
+  const after = toWorld(sx * dpr, sy * dpr);
   cam.x += before.x - after.x;
   cam.y += before.y - after.y;
 }
@@ -736,17 +799,51 @@ window.addEventListener('keydown', (e) => {
 
 // ---------------------------------------------------------------- Boucle d'affichage
 
+function overlay(): Overlay {
+  const targets = selected && (ui.k === 'attack' || ui.k === 'aim') ? game.targets(selected) : [];
+  const unload = selected && ui.k === 'unload' ? game.unloadCells(selected) : [];
+  const marks = mode === 'tutorial' ? STEPS[step]?.mark ?? [] : [];
+  return { selected, reachable: reachable(), targets, aimed: ui.k === 'aim' ? ui.target : null, unload, marks };
+}
+
 let pending = false;
+/** Rendu 2D : une image à la demande. La scène 3D, elle, vit en continu. */
 function requestDraw(): void {
-  if (pending) return;
+  if (stage || pending) return;
   pending = true;
   requestAnimationFrame(() => {
     pending = false;
-    const targets = selected && (ui.k === 'attack' || ui.k === 'aim') ? game.targets(selected) : [];
-    const unload = selected && ui.k === 'unload' ? game.unloadCells(selected) : [];
-    const marks = mode === 'tutorial' ? STEPS[step]?.mark ?? [] : [];
-    renderer.draw(game, cam, { selected, reachable: reachable(), targets, aimed: ui.k === 'aim' ? ui.target : null, unload, marks });
+    renderer.draw(game, cam, overlay());
   });
+}
+
+/** Pas d'images à l'arrêt : l'eau n'a pas besoin de plus de 30 images par seconde. */
+const IDLE_STEP = 30;
+let lastFrame = 0;
+let slow = 0;
+
+function loop(now: number): void {
+  requestAnimationFrame(loop);
+  const covered = !$('menu').hidden || !$('intro').hidden;
+  const gap = now - lastFrame;
+  const active = stage!.busy || pointers.size > 0;
+  if (covered || (!active && gap < IDLE_STEP)) return;
+  lastFrame = now;
+  stage!.frame(gap / 1000, overlay(), dpr);
+  watchPace(gap, active);
+}
+
+/** Appareil trop lent pendant les animations : on réduit la finesse par paliers. */
+function watchPace(gap: number, active: boolean): void {
+  if (!active || gap > 400 || params.has('hd')) return;
+  slow = Math.max(0, slow + (gap > 30 ? 1 : -2));
+  if (slow < 45 || quality < 0.5) return;
+  slow = 0;
+  quality *= 0.8;
+  const { x, y, scale } = cam;
+  const before = dpr;
+  resize();
+  Object.assign(cam, { x, y, scale: (scale * dpr) / before });
 }
 
 // ---------------------------------------------------------------- Lancement
@@ -756,9 +853,24 @@ onAssetLoaded(requestDraw);
 /** Aide aux tests automatisés : position à l'écran (pixels CSS) du centre d'une case. */
 (window as unknown as { refluxScreenOf: (q: number, r: number) => { x: number; y: number } }).refluxScreenOf = (q, r) => {
   const p = hexToPixel(q, r);
-  const s = renderer.worldToScreen(cam, p.x, p.y);
+  const s = stage ? stage.project([p.x, 0, p.y]) : renderer.worldToScreen(cam, p.x, p.y);
   return { x: s.x / dpr, y: s.y / dpr };
 };
+
+if (stage) {
+  stage.load(game);
+  stage.onCine = (on) => document.body.classList.toggle('cine', on);
+  let choice: string | null = null;
+  try {
+    choice = localStorage.getItem(CAMERA_KEY);
+  } catch {
+    /* pas de stockage */
+  }
+  // Par défaut oui, sauf si l'appareil demande de limiter les mouvements.
+  stage.cinematic = choice === null ? !matchMedia('(prefers-reduced-motion: reduce)').matches : choice === '1';
+  requestAnimationFrame(loop);
+}
+(window as unknown as { refluxBusy: () => boolean }).refluxBusy = () => stage?.busy ?? false;
 
 resize();
 refresh();
@@ -777,5 +889,5 @@ else if (!introSeen) {
   } catch {
     /* pas de stockage */
   }
-  showIntro($('intro'), (practice) => (practice ? startTutorial() : showMenu()));
+  showIntro($('intro'), (practice) => (practice ? startTutorial() : showMenu()), scene);
 } else showMenu();

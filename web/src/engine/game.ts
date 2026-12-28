@@ -71,8 +71,30 @@ export interface AttackPreview {
   counter: number;
 }
 
+/**
+ * Journal des ordres accomplis, pour l'affichage : le moteur applique l'ordre
+ * d'un coup, puis l'interface le met en scène à partir de ces faits.
+ * Les événements ne contiennent que des copies, jamais de référence à l'état.
+ */
+export type GameEvent =
+  /** `path` part de la case d'origine ; `barge` est renseigné si l'unité embarque à la fin. */
+  | { t: 'move'; unit: number; path: Hex[]; barge: number | null }
+  | { t: 'undo'; unit: number }
+  /** `left` : minerai restant dans le gisement après l'extraction. */
+  | { t: 'extract'; unit: number; at: Hex; left: number; cargo: number }
+  | { t: 'deposit'; unit: number; base: Hex; amount: number }
+  | { t: 'transfer'; unit: number; barge: number; amount: number }
+  /** `lost` : unités détruites, passagers compris. */
+  | { t: 'attack'; att: number; def: number; damage: number; counter: number; lost: number[] }
+  | { t: 'unload'; unit: number; barge: number; to: Hex }
+  | { t: 'produce'; unit: number; at: Hex; base: Hex }
+  | { t: 'tide'; from: TideLevel; to: TideLevel }
+  | { t: 'takeoff' };
+
 export class Game {
   state: GameState;
+  /** Écouteur de l'affichage ; sans effet sur les règles. */
+  onEvent: ((e: GameEvent) => void) | null = null;
   private terrain = new Map<string, Terrain>();
 
   constructor(state: GameState | (Omit<GameState, 'version'> & { version: number })) {
@@ -183,12 +205,26 @@ export class Game {
     return !this.state.over && u.owner === this.state.current && !u.acted && !this.isStranded(u);
   }
 
+  /** Chemin suivi jusqu'à une case atteignable, case de départ comprise. */
+  private pathTo(u: Unit, q: number, r: number): Hex[] {
+    const from = new Map<string, Hex>();
+    this.reachable(u, from);
+    const path: Hex[] = [{ q, r }];
+    while (path[0].q !== u.q || path[0].r !== u.r) {
+      const prev = from.get(key(path[0].q, path[0].r));
+      if (!prev) break;
+      path.unshift({ q: prev.q, r: prev.r });
+    }
+    return path;
+  }
+
   /**
    * Cases atteignables (coût minimal), parcours de Dijkstra.
+   * `from`, s'il est fourni, reçoit la case précédente de chaque case visitée.
    * On traverse ses propres unités mais pas celles de l'adversaire ;
    * on ne s'arrête que sur une case libre, ou dans une barge alliée qui a de la place.
    */
-  reachable(u: Unit): Map<string, number> {
+  reachable(u: Unit, from?: Map<string, Hex>): Map<string, number> {
     const out = new Map<string, number>();
     if (!this.isReady(u) || u.moved || u.aboard !== null) return out;
     const level = this.level();
@@ -209,6 +245,7 @@ export class Game {
         const k = key(n.q, n.r);
         if (nc >= (best.get(k) ?? Infinity)) continue;
         best.set(k, nc);
+        from?.set(k, h);
         open.push({ h: n, c: nc });
       }
     }
@@ -224,7 +261,9 @@ export class Game {
         let cost = Infinity;
         for (const n of neighbors(b)) {
           const c = best.get(key(n.q, n.r));
-          if (c !== undefined) cost = Math.min(cost, c + 1);
+          if (c === undefined || c + 1 >= cost) continue;
+          cost = c + 1;
+          from?.set(key(b.q, b.r), n);
         }
         if (cost <= budget) out.set(key(b.q, b.r), cost);
       }
@@ -345,6 +384,7 @@ export class Game {
     this.state.produced = true;
     const u = this.spawn(this.state.current, kind, at);
     u.moved = u.acted = true;
+    this.onEvent?.({ t: 'produce', unit: u.id, at: { ...at }, base: { ...this.state.bases[this.state.current] } });
     return u;
   }
 
@@ -353,6 +393,7 @@ export class Game {
   move(u: Unit, q: number, r: number): boolean {
     if (!this.reachable(u).has(key(q, r))) return false;
     const barge = this.bargeFor(u, q, r);
+    const path = this.onEvent ? this.pathTo(u, q, r) : [];
     u.q = q;
     u.r = r;
     u.moved = true;
@@ -361,6 +402,7 @@ export class Game {
       u.aboard = barge.id;
       u.acted = true;
     }
+    this.onEvent?.({ t: 'move', unit: u.id, path, barge: barge ? barge.id : null });
     return true;
   }
 
@@ -370,6 +412,7 @@ export class Game {
     u.q = from.q;
     u.r = from.r;
     u.moved = false;
+    this.onEvent?.({ t: 'undo', unit: u.id });
   }
 
   act(u: Unit, a: Action): boolean {
@@ -378,14 +421,17 @@ export class Game {
       const d = this.depositAt(u.q, u.r)!;
       d.amount--;
       u.cargo++;
+      this.onEvent?.({ t: 'extract', unit: u.id, at: { q: u.q, r: u.r }, left: d.amount, cargo: u.cargo });
     } else if (a === 'deposer') {
       this.state.stock[u.owner] += u.cargo;
+      this.onEvent?.({ t: 'deposit', unit: u.id, base: { ...this.state.bases[u.owner] }, amount: u.cargo });
       u.cargo = 0;
     } else if (a === 'transferer') {
       const t = this.transferTarget(u)!;
       const n = Math.min(u.cargo, this.freeSlots(t));
       t.cargo += n;
       u.cargo -= n;
+      this.onEvent?.({ t: 'transfer', unit: u.id, barge: t.id, amount: n });
     }
     this.wait(u);
     return true;
@@ -396,8 +442,10 @@ export class Game {
     const p = this.preview(att, def);
     def.hp -= p.damage;
     att.hp -= p.counter;
-    for (const u of [def, att]) if (u.hp <= 0) this.destroy(u);
+    const lost: number[] = [];
+    for (const u of [def, att]) if (u.hp <= 0) lost.push(...this.destroy(u));
     if (att.hp > 0) this.wait(att);
+    this.onEvent?.({ t: 'attack', att: att.id, def: def.id, damage: p.damage, counter: p.counter, lost });
     return p;
   }
 
@@ -409,6 +457,7 @@ export class Game {
     passenger.q = q;
     passenger.r = r;
     passenger.moved = passenger.acted = true;
+    this.onEvent?.({ t: 'unload', unit: passenger.id, barge: barge.id, to: { q, r } });
     return true;
   }
 
@@ -429,7 +478,9 @@ export class Game {
     }
     if (s.current === 1) {
       if (s.round >= s.lastRound) return this.finish(null, 'score');
+      const from = this.level();
       s.round++;
+      if (this.level() !== from) this.onEvent?.({ t: 'tide', from, to: this.level() });
     }
     s.current = s.current === 0 ? 1 : 0;
     this.beginTurn();
@@ -443,6 +494,7 @@ export class Game {
       const a = this.score(0);
       const b = this.score(1);
       s.winner = a === b ? null : a > b ? 0 : 1;
+      this.onEvent?.({ t: 'takeoff' });
     } else s.winner = winner;
   }
 
@@ -457,9 +509,11 @@ export class Game {
     }
   }
 
-  private destroy(u: Unit): void {
-    const gone = new Set([u.id, ...this.passengers(u).map((p) => p.id)]);
-    this.state.units = this.state.units.filter((o) => !gone.has(o.id));
+  /** Retire l'unité et ses passagers ; rend leurs identifiants. */
+  private destroy(u: Unit): number[] {
+    const gone = [u.id, ...this.passengers(u).map((p) => p.id)];
+    this.state.units = this.state.units.filter((o) => !gone.includes(o.id));
+    return gone;
   }
 
   private spawn(owner: Player, kind: UnitKind, at: Hex): Unit {
